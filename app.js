@@ -737,7 +737,9 @@ function selectAthlete(id) {
   document.getElementById("ageGroupMovement").innerText =
     getAgeGroupMovement(selectedAthlete);
 
-  updateTrainingDaysDisplay(dobNorm);
+ updateTrainingDaysDisplay(dobNorm);
+updateTrainingPageDays(dobNorm);
+
 
   updatePBTable();
 
