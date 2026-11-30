@@ -763,8 +763,13 @@ updateTrainingPageDays(dobNorm);
     selectedAthlete
   );
 
+if (typeof updateAgeGroupCountdown === "function") {
   updateAgeGroupCountdown();
+}
+
+if (typeof updateTrainingPageCountdown === "function") {
   updateTrainingPageCountdown();
+}
 
   // Sync Training dropdown
   const athleteSelect =
