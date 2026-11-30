@@ -719,7 +719,12 @@ function selectAthlete(id) {
     normaliseDob(
       selectedAthlete.dob || ""
     );
+console.log("DOB:", selectedAthlete.dob);
+console.log("DOB NORM:", dobNorm);
 
+const days = getTrainingDaysByAge(dobNorm);
+
+console.log("TRAINING DAYS:", days);
   document.getElementById("athleteName").value =
     selectedAthlete.name || "";
 
