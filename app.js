@@ -1,122 +1,584 @@
 /* =========================================================
-   GLOBAL DATA + STORAGE
+   TRACKPLANNER — app.js
 ========================================================= */
 
 let athletes = [];
 let coaches = [];
 let selectedAthlete = null;
+let selectedDay = null;
 
-
+const $ = id => document.getElementById(id);
 
 /* =========================================================
-   UNIVERSAL SAFE DATE CONVERTER
+   HELPERS
 ========================================================= */
-function convertDate(rawDate) {
-  if (!rawDate) return "";
-
-  if (rawDate.includes("-")) {
-    const [y, m, d] = rawDate.split("-");
-    return `${y}-${m}-${d}`;
-  }
-
-  if (rawDate.includes("/")) {
-    const [d, m, y] = rawDate.split("/");
-    return `${y}-${m}-${d}`;
-  }
-
-  return "";
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
 }
 
+function getCurrentUser() {
+  return {
+    uid: localStorage.getItem("uid") || "",
+    role: localStorage.getItem("role") || "",
+    club: localStorage.getItem("club") || "",
+    group: localStorage.getItem("group") || "",
+    name: localStorage.getItem("userName") || ""
+  };
+}
+
+function sameClubGroup(a, user) {
+  return !!(
+    a.club && a.group && user.club && user.group &&
+    a.club.toLowerCase() === user.club.toLowerCase() &&
+    a.group.toLowerCase() === user.group.toLowerCase()
+  );
+}
 
 /* =========================================================
-   DATE FORMATTER (GLOBAL — ensures ISO for input fields)
+   LOCAL STORAGE
+   Athlete identity data (name, DOB, medical info, etc.) comes from
+   Firestore and is NOT copied into localStorage. Only the training
+   data entered in this app (PBs, results, sessions) is kept locally.
 ========================================================= */
-function formatDobForInput(dob) {
-  if (!dob) return "";
-  if (dob.includes("-")) return dob;
-  const [day, month, year] = dob.split("/");
-  return `${year}-${month}-${day}`;
+function readJSON(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key));
+    return v ?? fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function readLocal() {
+  return readJSON("athleteLocal", {});
 }
 
 function saveData() {
-  localStorage.setItem("athletes", JSON.stringify(athletes));
+  const local = readLocal();
+  athletes.forEach(a => {
+    local[a.id] = {
+      sessions: a.sessions || {},
+      pbs: a.pbs || [],
+      competitionResults: a.competitionResults || []
+    };
+  });
+  localStorage.setItem("athleteLocal", JSON.stringify(local));
   localStorage.setItem("coaches", JSON.stringify(coaches));
 }
 
 function loadData() {
-  const storedAthletes = JSON.parse(localStorage.getItem("athletes") || "[]");
+  coaches = readJSON("coaches", []);
 
-  athletes = storedAthletes.map(a => ({
-    id: a.id,
-    name: a.name,
-    ageGroup: getScottishAthleticsAgeGroup(a.dob),
-    emergency: a.emergency || "",
-    relationship: a.relationship || "",
-    dob: a.dob || "",
-    sessions: a.sessions || {},
-    pbs: a.pbs || []
-  }));
+  // One-off migration from the old "athletes" key
+  if (!localStorage.getItem("athleteLocal")) {
+    const legacy = readJSON("athletes", []);
+    const local = {};
+    legacy.forEach(a => {
+      if (a && a.id !== undefined) {
+        local[a.id] = {
+          sessions: a.sessions || {},
+          pbs: a.pbs || [],
+          competitionResults: a.competitionResults || []
+        };
+      }
+    });
+    localStorage.setItem("athleteLocal", JSON.stringify(local));
+  }
+  localStorage.removeItem("athletes");
+}
 
-  const storedCoaches = JSON.parse(localStorage.getItem("coaches") || "[]");
-  coaches = storedCoaches;
+function ensureAthleteDefaults(a) {
+  a.sessions = a.sessions || {};
+  a.pbs = a.pbs || [];
+  a.competitionResults = a.competitionResults || [];
 }
 
 /* =========================================================
-   COACH PAGE – SAVE COACH
+   DATE HELPERS (internal format is always ISO yyyy-mm-dd)
 ========================================================= */
+function convertDate(raw) {
+  if (!raw) return "";
+  const s = String(raw).trim();
+  let y, m, d, match;
 
-document.getElementById("saveCoachButton").addEventListener("click", () => {
+  if ((match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) {
+    y = match[1]; m = match[2]; d = match[3];
+  } else if ((match = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})$/.exec(s))) {
+    d = match[1]; m = match[2]; y = match[3];
+    if (y.length === 2) y = "20" + y;
+  } else {
+    return "";
+  }
 
-  const name = document.getElementById("coachName").value.trim();
-  const phone = document.getElementById("coachPhone").value.trim();
-  const email = document.getElementById("coachEmail").value.trim();
-  const discipline = document.getElementById("coachDiscipline").value.trim();
-  const notes = document.getElementById("coachNotes").value.trim();
+  const mm = Number(m), dd = Number(d);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return "";
+  return `${y}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+}
 
+function formatDateUK(date) {
+  const iso = convertDate(date);
+  if (!iso) return date || "";
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function normaliseDob(dob) { return convertDate(dob); }
+function convertDOBToISO(raw) { return convertDate(raw); }
+function convertDOBToUKFormat(raw) { return formatDateUK(raw); }
+
+/* =========================================================
+   EVENT + TIME HELPERS
+========================================================= */
+const SPRINT_EVENTS = ["60m", "100m", "200m", "300m", "400m"];
+
+const EVENT_ALIASES = {
+  "60": "60m", "100": "100m", "200": "200m", "300": "300m", "400": "400m",
+  "800": "800m", "1500": "1500m", "mile": "mile", "1mile": "mile", "1609": "mile",
+  "3k": "3k", "3000": "3k", "5k": "5k", "5000": "5k", "10k": "10k", "10000": "10k"
+};
+
+const eventColours = {
+  "60m": "#cc0000",
+  "100m": "#ee2222",
+  "200m": "#ff0000",
+  "300m": "#ff6600",
+  "400m": "#ff8800",
+  "800m": "#ffaa00",
+  "1500m": "#00aa00",
+  "mile": "#0088ff",
+  "3k": "#aa00ff",
+  "5k": "#ff00aa",
+  "10k": "#00aaaa",
+  "other": "#0077cc"
+};
+
+const EVENT_ORDER = ["60m", "100m", "200m", "300m", "400m", "800m", "1500m", "mile", "3k", "5k", "10k"];
+
+function normalizeEventName(event) {
+  const e = String(event || "").toLowerCase().replace(/\s+/g, "").replace(/m$/, "");
+  return EVENT_ALIASES[e] || "other";
+}
+
+function sortPBs(pbs) {
+  const rank = pb => {
+    const i = EVENT_ORDER.indexOf(normalizeEventName(pb.event));
+    return i === -1 ? 99 : i;
+  };
+  return pbs.sort((a, b) => rank(a) - rank(b));
+}
+
+/* "2:13", "2.13" (m.ss for 800m+) or "55.4" (seconds for sprints) */
+function timeToSeconds(t, event = "") {
+  const s = String(t ?? "").trim().replace(",", ".");
+  if (!s) return 0;
+
+  if (s.includes(":")) {
+    const parts = s.split(":").map(Number);
+    if (parts.some(isNaN)) return 0;
+    return parts.reduce((acc, p) => acc * 60 + p, 0);
+  }
+
+  const n = Number(s);
+  if (isNaN(n)) return 0;
+
+  const isSprint = SPRINT_EVENTS.includes(normalizeEventName(event));
+  if (!s.includes(".") || isSprint) return n;
+
+  const [m, sec] = s.split(".");
+  return Number(m) * 60 + Number(sec);
+}
+
+function formatTimeDisplay(t, event = "") {
+  const s = String(t ?? "").trim();
+  if (!s || s.includes(":")) return s;
+
+  const isSprint = SPRINT_EVENTS.includes(normalizeEventName(event));
+  if (s.includes(".") && !isSprint) {
+    const [m, sec] = s.split(".");
+    return `${m}:${sec.padStart(2, "0")}`;
+  }
+  return s;
+}
+
+function formatRaceTime(seconds) {
+  const total = Math.round(seconds * 100) / 100;
+  const mins = Math.floor(total / 60);
+  const secs = total - mins * 60;
+  if (mins === 0) return secs.toFixed(2);
+  return `${mins}:${secs.toFixed(2).padStart(5, "0")}`;
+}
+
+/* m:ss (or m:ss.d when dp = 1) */
+function toTime(secs, dp = 0) {
+  const factor = Math.pow(10, dp);
+  const total = Math.round(secs * factor) / factor;
+  if (!dp && total >= 3600) {
+    const h = Math.floor(total / 3600);
+    const mm = Math.floor((total % 3600) / 60);
+    return `${h}:${String(mm).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  }
+  const m = Math.floor(total / 60);
+  const s = total - m * 60;
+  const sStr = dp ? s.toFixed(dp).padStart(dp + 3, "0") : String(Math.round(s)).padStart(2, "0");
+  return `${m}:${sStr}`;
+}
+
+/* =========================================================
+   SCOTTISH ATHLETICS AGE GROUPS (competition age)
+========================================================= */
+function getCompetitionYear() {
+  const today = new Date();
+  const year = today.getFullYear();
+  return today < new Date(year, 9, 1) ? year : year + 1;
+}
+
+function getNextCompetitionYear() {
+  return getCompetitionYear() + 1;
+}
+
+function ageGroupForAge(age) {
+  if (age <= 11) return "U12";
+  if (age <= 13) return "U14";
+  if (age <= 15) return "U16";
+  if (age <= 17) return "U18";
+  if (age <= 19) return "U20";
+  return "SEN";
+}
+
+function getScottishAthleticsAgeGroup(dob) {
+  const iso = normaliseDob(dob);
+  if (!iso) return "N/A";
+  return ageGroupForAge(getCompetitionYear() - Number(iso.slice(0, 4)));
+}
+
+function getNextAgeGroup(dob) {
+  const iso = normaliseDob(dob);
+  if (!iso) return "N/A";
+  return ageGroupForAge(getNextCompetitionYear() - Number(iso.slice(0, 4)));
+}
+
+function getAgeGroupMovement(athlete) {
+  const current = getScottishAthleticsAgeGroup(athlete.dob);
+  const next = getNextAgeGroup(athlete.dob);
+  if (current === "N/A") return "N/A";
+  return current === next ? `Stays in ${current}` : `Moves from ${current} → ${next}`;
+}
+
+function getTrainingDaysByAge(dob) {
+  const g = getScottishAthleticsAgeGroup(dob);
+  if (g === "U12" || g === "U14") return ["Mon", "Wed"];
+  if (g === "U16") return ["Mon", "Wed", "Sat"];
+  if (g === "U18") return ["Mon", "Wed", "Sat", "Sun"];
+  if (g === "U20" || g === "SEN") return ["Mon", "Tue", "Wed", "Thu", "Sat", "Sun"];
+  return [];
+}
+
+function getNextOct1Date() {
+  const today = new Date();
+  const year = today.getFullYear();
+  const thisOct1 = new Date(year, 9, 1);
+  return today < thisOct1 ? thisOct1 : new Date(year + 1, 9, 1);
+}
+
+function getAgeOnNextOct1(dob) {
+  const iso = normaliseDob(dob);
+  if (!iso) return "—";
+  const [y, m, d] = iso.split("-").map(Number);
+  let age = getNextOct1Date().getFullYear() - y;
+  if (m > 10 || (m === 10 && d > 1)) age--;
+  return age;
+}
+
+function getDaysUntilAgeGroupChange() {
+  return Math.ceil((getNextOct1Date() - new Date()) / (1000 * 60 * 60 * 24));
+}
+
+function countdownText() {
+  const days = getDaysUntilAgeGroupChange();
+  return days <= 0
+    ? "Age groups change today!"
+    : `Age groups change in ${days} day${days === 1 ? "" : "s"} (1 Oct)`;
+}
+
+function updateAgeGroupCountdown() {
+  const el = $("ageGroupCountdown");
+  if (el) el.innerText = countdownText();
+}
+
+function updateTrainingPageCountdown() {
+  const el = $("trainingPageCountdown");
+  if (el) el.innerText = countdownText();
+}
+
+function trainingAgeText(dob) {
+  const group = getScottishAthleticsAgeGroup(dob);
+  if (group === "N/A") return "N/A";
+  return `${group} (age ${getAgeOnNextOct1(dob)} on 1 Oct)`;
+}
+
+/* =========================================================
+   FIRESTORE — LOAD ATHLETES
+========================================================= */
+let athleteLoadToken = 0;
+
+function loadCoachAthletes() {
+  const list = $("homeAthleteList");
+  const user = getCurrentUser();
+
+  if (typeof db === "undefined") {
+    list.innerHTML = "<p>Could not connect to the database.</p>";
+    return Promise.resolve([]);
+  }
+
+  const token = ++athleteLoadToken;
+  let request;
+
+  if (user.role === "coach") {
+    request = db.collection("users")
+      .where("role", "==", "athlete")
+      .where("approved", "==", true)
+      .get()
+      .then(snap => snap.docs.filter(doc => sameClubGroup(doc.data(), user)));
+  } else {
+    request = db.collection("users").doc(user.uid).get()
+      .then(doc => (doc.exists ? [doc] : []));
+  }
+
+  return request.then(docs => {
+    if (token !== athleteLoadToken) return athletes; // a newer load superseded this one
+
+    const local = readLocal();
+    athletes = docs.map(doc => {
+      const saved = local[doc.id] || {};
+      return {
+        ...doc.data(),
+        id: doc.id,
+        sessions: saved.sessions || {},
+        pbs: saved.pbs || [],
+        competitionResults: saved.competitionResults || []
+      };
+    });
+
+    // keep the selected athlete pointing at the fresh object
+    if (selectedAthlete) {
+      selectedAthlete = athletes.find(a => String(a.id) === String(selectedAthlete.id)) || null;
+    }
+
+    renderHomeAthletes(user);
+    updateTrainingDropdown();
+    loadAthleteListA();
+    return athletes;
+  }).catch(error => {
+    console.error("Error loading athletes:", error);
+    list.innerHTML = "<p>Could not load athletes. Check your connection and permissions.</p>";
+    return [];
+  });
+}
+
+function renderHomeAthletes(user) {
+  const list = $("homeAthleteList");
+  list.innerHTML = "";
+
+  if (!athletes.length) {
+    list.innerHTML = "<p>No athletes found.</p>";
+    return;
+  }
+
+  athletes.forEach(a => {
+    const card = document.createElement("div");
+    card.className = "card athlete-card";
+    card.dataset.id = a.id;
+
+    if (user.role === "coach") {
+      card.innerHTML = `
+        <h3>${escapeHtml(a.name)}</h3>
+        <p><strong>Club:</strong> ${escapeHtml(a.club)}</p>
+        <p><strong>Group:</strong> ${escapeHtml(a.group)}</p>`;
+    } else {
+      card.innerHTML = `
+        <h3>${escapeHtml(a.name)}</h3>
+        <p><strong>Email:</strong> ${escapeHtml(a.email)}</p>
+        <p><strong>Emergency Contact:</strong> ${escapeHtml(a.emergencyName || "Not Provided")}</p>
+        <p><strong>Phone:</strong> ${escapeHtml(a.emergencyPhone || "Not Provided")}</p>
+        <p><strong>Medical Information:</strong> ${escapeHtml(a.medicalInfo || "None Recorded")}</p>`;
+    }
+
+    card.addEventListener("click", () => {
+      activatePage("athlete");
+      selectAthlete(a.id);
+    });
+
+    list.appendChild(card);
+  });
+}
+
+/* =========================================================
+   FIRESTORE — PENDING ATHLETES (coach only)
+========================================================= */
+function loadPendingAthletes() {
+  const list = $("pendingAthletesList");
+  const user = getCurrentUser();
+  list.innerHTML = "Loading requests...";
+
+  return db.collection("users")
+    .where("role", "==", "athlete")
+    .where("approved", "==", false)
+    .get()
+    .then(snapshot => {
+      const docs = snapshot.docs.filter(doc => sameClubGroup(doc.data(), user));
+
+      if (!docs.length) {
+        list.innerHTML = "<p>No pending athlete requests.</p>";
+        return;
+      }
+
+      list.innerHTML = docs.map(doc => {
+        const a = doc.data();
+        return `
+          <div class="card">
+            <h3>${escapeHtml(a.name)}</h3>
+            <p>Club: ${escapeHtml(a.club)}</p>
+            <p>Group: ${escapeHtml(a.group)}</p>
+            <button data-approve="${escapeHtml(doc.id)}">Approve</button>
+          </div>`;
+      }).join("");
+
+      list.querySelectorAll("[data-approve]").forEach(btn => {
+        btn.onclick = () => approveAthlete(btn.dataset.approve);
+      });
+    })
+    .catch(error => {
+      console.error(error);
+      list.innerHTML = "<p>Could not load pending requests.</p>";
+    });
+}
+
+function approveAthlete(uid) {
+  db.collection("users").doc(uid).update({ approved: true })
+    .then(() => {
+      alert("Athlete approved.");
+      loadPendingAthletes();
+      loadCoachAthletes();
+    })
+    .catch(error => {
+      console.error(error);
+      alert("Error approving athlete.");
+    });
+}
+
+/* =========================================================
+   HOME PAGE — COACH LIST (stored on this device)
+========================================================= */
+function updateHomePage() {
+  updateCoachList();
+}
+
+function coachSummaryHtml(c) {
+  return `
+    <div class="coach-header">${escapeHtml(c.name)}</div>
+    <div class="coach-details">
+      <p><strong>Phone:</strong> ${escapeHtml(c.phone || "—")}</p>
+      <p><strong>Email:</strong> ${escapeHtml(c.email || "—")}</p>
+      <p><strong>Discipline:</strong> ${escapeHtml(c.discipline || "—")}</p>
+    </div>`;
+}
+
+function updateCoachList() {
+  const list = $("homeCoachList");
+  list.innerHTML = coaches.map((c, index) =>
+    `<div class="card home-coach" data-index="${index}">${coachSummaryHtml(c)}</div>`
+  ).join("");
+
+  list.querySelectorAll(".home-coach").forEach(card => {
+    card.querySelector(".coach-header").onclick = () => openCoachCard(card);
+  });
+}
+
+function openCoachCard(card) {
+  const index = Number(card.dataset.index);
+  const coach = coaches[index];
+
+  if (card.classList.contains("expanded")) {
+    collapseCoachCard(card, coach);
+    return;
+  }
+
+  card.classList.add("expanded");
+  card.innerHTML = `
+    <div class="coach-header">${escapeHtml(coach.name)}</div>
+    <label>Name: <input type="text" id="editCoachName${index}" value="${escapeHtml(coach.name)}"></label>
+    <label>Phone: <input type="text" id="editCoachPhone${index}" value="${escapeHtml(coach.phone || "")}"></label>
+    <label>Email: <input type="email" id="editCoachEmail${index}" value="${escapeHtml(coach.email || "")}"></label>
+    <label>Discipline: <input type="text" id="editCoachDiscipline${index}" value="${escapeHtml(coach.discipline || "")}"></label>
+    <button class="coach-save">Save</button>
+    <button class="coach-delete" style="background:#b30000;color:white;">Delete</button>
+    <button class="coach-close">Close</button>`;
+
+  card.querySelector(".coach-header").onclick = () => collapseCoachCard(card, coach);
+  card.querySelector(".coach-save").onclick = () => saveCoach(index);
+  card.querySelector(".coach-delete").onclick = () => deleteCoach(index);
+  card.querySelector(".coach-close").onclick = () => collapseCoachCard(card, coach);
+}
+
+function collapseCoachCard(card, coach) {
+  card.classList.remove("expanded");
+  card.innerHTML = coachSummaryHtml(coach);
+  card.querySelector(".coach-header").onclick = () => openCoachCard(card);
+}
+
+function saveCoach(index) {
+  coaches[index].name = $(`editCoachName${index}`).value;
+  coaches[index].phone = $(`editCoachPhone${index}`).value;
+  coaches[index].email = $(`editCoachEmail${index}`).value;
+  coaches[index].discipline = $(`editCoachDiscipline${index}`).value;
+  saveData();
+  updateHomePage();
+}
+
+function deleteCoach(index) {
+  if (!confirm("Delete this coach?")) return;
+  coaches.splice(index, 1);
+  saveData();
+  updateHomePage();
+}
+
+/* =========================================================
+   COACH PAGE
+========================================================= */
+$("saveCoachButton").addEventListener("click", () => {
+  const name = $("coachName").value.trim();
   if (!name) {
     alert("Please enter a coach name.");
     return;
   }
 
-  const newCoach = { 
-    name, 
-    phone, 
-    email, 
-    discipline, 
-    notes 
-  };
+  coaches.push({
+    name,
+    phone: $("coachPhone").value.trim(),
+    email: $("coachEmail").value.trim(),
+    discipline: $("coachDiscipline").value.trim(),
+    notes: $("coachNotes").value.trim()
+  });
 
-  coaches.push(newCoach);
   saveData();
+  updateHomePage();
 
-  updateHomePage();   // updates athletes + coaches
-
-  // Clear fields
-  document.getElementById("coachName").value = "";
-  document.getElementById("coachPhone").value = "";
-  document.getElementById("coachEmail").value = "";
-  document.getElementById("coachDiscipline").value = "";
-  document.getElementById("coachNotes").value = "";
+  ["coachName", "coachPhone", "coachEmail", "coachDiscipline", "coachNotes"]
+    .forEach(id => { $(id).value = ""; });
 
   alert("Coach saved!");
 });
 
-
-/* =========================================================
-   COACH PAGE – DELETE COACH
-========================================================= */
-
-document.getElementById("deleteCoachButton").addEventListener("click", () => {
-
-  const name = document.getElementById("coachName").value.trim();
-
+$("deleteCoachButton").addEventListener("click", () => {
+  const name = $("coachName").value.trim();
   if (!name) {
     alert("Enter the coach name you want to delete.");
     return;
   }
 
   const index = coaches.findIndex(c => c.name.toLowerCase() === name.toLowerCase());
-
   if (index === -1) {
     alert("Coach not found.");
     return;
@@ -126,487 +588,360 @@ document.getElementById("deleteCoachButton").addEventListener("click", () => {
 
   coaches.splice(index, 1);
   saveData();
-
-  updateHomePage();   // updates athletes + coaches
-
+  updateHomePage();
   alert("Coach deleted!");
 });
-/* =========================================================
-   HOME PAGE – ATHLETES + COACHES
-========================================================= */
 
-function updateHomePage() {
-
-  // Home athlete list is now handled by:
-  // loadCoachAthletes()
-
-  updateCoachList();
-
-}
-
-
-/* =========================================================
-   EXPAND ATHLETE CARD
-========================================================= */
-function expandCard(card, athlete) {
-
-  if (card.classList.contains("expanded")) {
-    collapseCard(card);
+$("generateNotesButton").onclick = () => {
+  const notes = $("coachNotes").value;
+  if (!notes.trim()) {
+    alert("Enter some notes");
     return;
   }
-
-  card.classList.add("expanded");
-
-  const dobUK = convertDOBToUKFormat(athlete.dob);
-  const dobNorm = normaliseDob(dobUK);
-
-  card.innerHTML = `
-    <div class="home-header">${athlete.name}</div>
-
-    <label>Emergency Contact:
-      <input type="text" id="editEmergency-${athlete.id}" value="${athlete.emergency || ""}">
-    </label>
-
-    <label>Relationship:
-      <input type="text" id="editRelationship-${athlete.id}" value="${athlete.relationship || ""}">
-    </label>
-
-    <label>Date of Birth:
-      <input type="date" id="editDob-${athlete.id}" value="${formatDobForInput(athlete.dob)}">
-    </label>
-
-    <p><strong>Age Group:</strong> ${getScottishAthleticsAgeGroup(dobNorm)}</p>
-
-    <p><strong>Training Days:</strong>
-      <span class="homeTrainingDays"></span>
-    </p>
-
-    <p><strong>Age Group Change:</strong>
-      <span class="homeAgeGroupCountdown"></span>
-    </p>
-
-    <p><strong>Next Age Group:</strong>
-      <span class="homeNextAgeGroup"></span>
-    </p>
-
-    <button class="save-btn">Save Changes</button>
-    <button class="close-btn">Close</button>
-  `;
-
-  // reattach header click
-  card.querySelector(".home-header").onclick = () => expandCard(card, athlete);
-
-  // save button
-  card.querySelector(".save-btn").onclick = () => {
-    saveAthleteEdits(athlete.id);
-  
-  };
-
-  // close button
-  card.querySelector(".close-btn").onclick = () => collapseCard(card);
-
-  // dynamic fields
-  const trainingDays = getTrainingDaysByAge(dobNorm);
-  card.querySelector(".homeTrainingDays").innerText =
-    trainingDays.length ? trainingDays.join(", ") : "N/A";
-
-  const countdown = getDaysUntilAgeGroupChange();
-  card.querySelector(".homeAgeGroupCountdown").innerText =
-    countdown === 0 ? "Changes today!" : `${countdown} days`;
-
-  card.querySelector(".homeNextAgeGroup").innerText =
-    getNextAgeGroup(dobNorm);
-
-}   // ⭐ THIS BRACE WAS MISSING
-
-/* =========================================================
-   COLLAPSE ATHLETE CARD
-========================================================= */
-function collapseCard(card) {
-  card.classList.remove("expanded");
-
-  const id = Number(card.dataset.id);
-  const athlete = athletes.find(a => a.id === id);
-
-  card.innerHTML = `<div class="home-header">${athlete.name}</div>`;
-  card.querySelector(".home-header").onclick = () => expandCard(card, athlete);
-}
-
-
-/* =========================================================
-   HOME PAGE – COACH LIST
-========================================================= */
-
-function updateCoachList() {
-  const list = document.getElementById("homeCoachList");
-
-  list.innerHTML = coaches
-    .map((c, index) => `
-      <div class="card home-coach" data-index="${index}">
-        <div class="coach-header">${c.name}</div>
-        <div class="coach-details">
-          <p><strong>Phone:</strong> ${c.phone || "—"}</p>
-          <p><strong>Email:</strong> ${c.email || "—"}</p>
-          <p><strong>Discipline:</strong> ${c.discipline || "—"}</p>
-        </div>
-      </div>
-    `)
-    .join("");
-
-  document.querySelectorAll(".home-coach").forEach(card => {
-    const header = card.querySelector(".coach-header");
-
-    header.onclick = () => {
-      const index = Number(card.dataset.index);
-      const coach = coaches[index];
-
-      if (card.classList.contains("expanded")) {
-        collapseCoachCard(card, coach);
-        return;
-      }
-
-      card.classList.add("expanded");
-
-      card.innerHTML = `
-        <div class="coach-header">${coach.name}</div>
-
-        <label>Name:
-          <input type="text" id="editCoachName${index}" value="${coach.name}">
-        </label>
-
-        <label>Phone:
-          <input type="text" id="editCoachPhone${index}" value="${coach.phone || ""}">
-        </label>
-
-        <label>Email:
-          <input type="email" id="editCoachEmail${index}" value="${coach.email || ""}">
-        </label>
-
-        <label>Discipline:
-          <input type="text" id="editCoachDiscipline${index}" value="${coach.discipline || ""}">
-        </label>
-
-        <button onclick="saveCoach(${index})">Save</button>
-        <button onclick="deleteCoach(${index})" style="background:#b30000;color:white;">Delete</button>
-        <button onclick="collapseCoachCard(this.closest('.home-coach'), coaches[this.closest('.home-coach').dataset.index])">Close</button>
-      `;
-    };
-  });
-}
-
-function collapseCoachCard(card, coach) {
-  card.classList.remove("expanded");
-
-  card.innerHTML = `
-    <div class="coach-header">${coach.name}</div>
-    <div class="coach-details">
-      <p><strong>Phone:</strong> ${coach.phone || "—"}</p>
-      <p><strong>Email:</strong> ${coach.email || "—"}</p>
-      <p><strong>Discipline:</strong> ${coach.discipline || "—"}</p>
-    </div>
-  `;
-}
-
-function saveCoach(index) {
-  coaches[index].name = document.getElementById(`editCoachName${index}`).value;
-  coaches[index].phone = document.getElementById(`editCoachPhone${index}`).value;
-  coaches[index].email = document.getElementById(`editCoachEmail${index}`).value;
-  coaches[index].discipline = document.getElementById(`editCoachDiscipline${index}`).value;
-
-  saveData();
-  updateHomePage();
-}
-
-function deleteCoach(index) {
-  if (!confirm("Delete this coach?")) return;
-
-  coaches.splice(index, 1);
-  saveData();
-
-  updateHomePage();
-}
-
-
-/* =========================================================
-   AUTO‑LOAD HOME PAGE
-========================================================= */
-
-document.addEventListener("DOMContentLoaded", updateHomePage);
-
-/* =========================================================
-   AUTO‑GENERATE YEAR SELECTOR
-========================================================= */
-function populateYearSelector() {
-  const select = document.getElementById("yearSelect");
-  const currentYear = new Date().getFullYear();
-
-  let options = `<option value="">All Years</option>`;
-
-  // Generate last 10 years including current year
-  for (let y = currentYear; y >= currentYear - 10; y--) {
-    options += `<option value="${y}">${y}</option>`;
-  }
-
-  select.innerHTML = options;
-}
-
-// Run on page load
-populateYearSelector();
-
+  alert("Coach Notes Generated:\n\n" + notes);
+};
 
 /* =========================================================
    ATHLETE PAGE
 ========================================================= */
+function populateYearSelector() {
+  const currentYear = new Date().getFullYear();
+  let options = `<option value="">All Years</option>`;
+  for (let y = currentYear; y >= currentYear - 10; y--) {
+    options += `<option value="${y}">${y}</option>`;
+  }
+  $("yearSelect").innerHTML = options;
+}
 
 function loadAthleteListA() {
-
-  const list =
-    document.getElementById("athleteList");
-
+  const list = $("athleteList");
   if (!list) return;
 
   list.innerHTML = athletes.map(a => `
+    <div class="athlete-item" data-id="${escapeHtml(a.id)}">
+      <span class="athlete-name">${escapeHtml(a.name)}</span>
+      <button class="select-btn" data-id="${escapeHtml(a.id)}">Select</button>
+    </div>`).join("");
 
-    <div class="athlete-item" data-id="${a.id}">
+  list.querySelectorAll(".select-btn").forEach(btn => {
+    btn.onclick = () => selectAthlete(btn.dataset.id);
+  });
+}
 
-      <span class="athlete-name">
-        ${a.name}
-      </span>
+$("closeAthleteButton").onclick = () => {
+  $("athleteProfileCard").style.display = "none";
+};
 
-      <button
-        class="select-btn"
-        data-id="${a.id}">
-        Select
-      </button>
+function selectAthlete(id) {
+  const athlete = athletes.find(a => String(a.id) === String(id));
+  if (!athlete) {
+    alert("Athlete not found");
+    return;
+  }
 
-    </div>
+  selectedAthlete = athlete;
+  ensureAthleteDefaults(athlete);
 
-  `).join("");
+  const dobNorm = normaliseDob(athlete.dob);
 
-  // SELECT ATHLETE
+  $("athleteName").value = athlete.name || "";
+  $("athleteDOB").value = dobNorm;
+  $("ageGroupDisplay").innerText = getScottishAthleticsAgeGroup(dobNorm);
+  $("nextAgeGroup").innerText = getNextAgeGroup(dobNorm);
+  $("ageGroupMovement").innerText = getAgeGroupMovement(athlete);
 
-  document.querySelectorAll(".select-btn").forEach(btn => {
+  updateTrainingDaysDisplay(dobNorm);
+  updateTrainingPageDays(dobNorm);
+  $("trainingAthleteAge").innerText = trainingAgeText(dobNorm);
 
-    btn.onclick = () => {
+  updatePBFromCompetitionResults(athlete);
+  updateCompetitionYearlyTracker(athlete);
+  updateAthleteCompetitionList(athlete);
+  updateAgeGroupCountdown();
+  updateTrainingPageCountdown();
 
-      const id = btn.dataset.id;
+  const athleteSelect = $("athleteSelect");
+  if (athleteSelect) athleteSelect.value = String(athlete.id);
 
-      document.getElementById("athleteProfileCard").style.display =
-        "block";
+  $("athleteProfileCard").style.display = "block";
+}
 
-      selectAthlete(id);
+function updateTrainingDaysDisplay(dob) {
+  const days = getTrainingDaysByAge(dob);
+  $("athleteTrainingDays").innerText = days.length ? days.join(", ") : "N/A";
+}
 
-    };
+function updateTrainingPageDays(dob) {
+  const days = getTrainingDaysByAge(dob);
+  $("trainingPageDays").innerText = days.length ? days.join(", ") : "N/A";
+}
 
+/* SAVE ATHLETE PROFILE (Firestore) */
+$("saveAthleteButton").onclick = () => {
+  if (!selectedAthlete) {
+    alert("Select an athlete first.");
+    return;
+  }
+
+  const name = $("athleteName").value.trim();
+  const dob = formatDateUK($("athleteDOB").value.trim());
+
+  if (!name) { alert("Enter a name"); return; }
+  if (!dob) { alert("Enter date of birth"); return; }
+
+  const id = selectedAthlete.id;
+
+  db.collection("users").doc(String(id)).update({
+    name,
+    dob,
+    ageGroup: getScottishAthleticsAgeGroup(dob)
+  })
+    .then(() => {
+      alert("Athlete profile saved.");
+      return loadCoachAthletes();
+    })
+    .then(() => selectAthlete(id))
+    .catch(error => {
+      console.error(error);
+      alert("Error saving athlete profile.");
+    });
+};
+
+/* CLEAR LOCAL TRAINING DATA */
+const clearDataBtn = document.createElement("button");
+clearDataBtn.innerText = "Clear Training Data";
+clearDataBtn.className = "delete-btn";
+$("athleteProfileCard").appendChild(clearDataBtn);
+
+clearDataBtn.onclick = () => {
+  if (!selectedAthlete) return alert("No athlete selected");
+  if (!confirm(`Clear all PBs, competition results and training sessions saved on this device for ${selectedAthlete.name}?`)) return;
+
+  selectedAthlete.pbs = [];
+  selectedAthlete.competitionResults = [];
+  selectedAthlete.sessions = {};
+  saveData();
+  selectAthlete(selectedAthlete.id);
+};
+
+/* =========================================================
+   PERSONAL BESTS
+========================================================= */
+function updatePBFromCompetitionResults(a) {
+  ensureAthleteDefaults(a);
+
+  // rebuild the automatic PBs, keep the manual ones
+  a.pbs = a.pbs.filter(pb => !pb.auto);
+
+  const best = {};
+  a.competitionResults.forEach(r => {
+    const event = normalizeEventName(r.event);
+    const secs = timeToSeconds(r.time, event);
+    if (!secs) return;
+    if (!best[event] || secs < best[event].secs) best[event] = { secs, result: r };
   });
 
+  Object.keys(best).forEach(event => {
+    const manualTimes = a.pbs
+      .filter(pb => normalizeEventName(pb.event) === event)
+      .map(pb => timeToSeconds(pb.time, event) || Infinity);
+    const manualBest = Math.min(Infinity, ...manualTimes);
+
+    if (best[event].secs < manualBest) {
+      const r = best[event].result;
+      a.pbs.push({
+        event,
+        time: formatTimeDisplay(r.time, event),
+        date: convertDate(r.date),
+        venue: r.venue,
+        auto: true
+      });
+    }
+  });
+
+  sortPBs(a.pbs);
+  updatePBTable();
 }
 
-// CLOSE BUTTON — hides the profile card
-document.getElementById("closeAthleteButton").onclick = () => {
-  document.getElementById("athleteProfileCard").style.display = "none";
+function updatePBTable() {
+  const body = $("pbBody");
+
+  if (!selectedAthlete) {
+    body.innerHTML = "";
+    return;
+  }
+
+  const pbs = selectedAthlete.pbs || [];
+
+  if (!pbs.length) {
+    body.innerHTML = `
+      <tr><td colspan="5" style="text-align:center; opacity:0.6;">No personal bests recorded</td></tr>`;
+    return;
+  }
+
+  body.innerHTML = pbs.map((pb, index) => {
+    const event = normalizeEventName(pb.event);
+    const colour = eventColours[event] || eventColours.other;
+    return `
+      <tr style="color:${colour}">
+        <td>${escapeHtml(event === "other" ? pb.event : event)}</td>
+        <td>${escapeHtml(pb.time)}</td>
+        <td>${escapeHtml(formatDateUK(pb.date))}</td>
+        <td>${escapeHtml(pb.venue || "")}</td>
+        <td><button class="bin-btn" data-index="${index}">🗑️</button></td>
+      </tr>`;
+  }).join("");
+
+  body.querySelectorAll(".bin-btn").forEach(btn => {
+    btn.onclick = () => deletePB(Number(btn.dataset.index));
+  });
+}
+
+function deletePB(index) {
+  if (!selectedAthlete) return;
+  selectedAthlete.pbs.splice(index, 1);
+  saveData();
+  updatePBTable();
+}
+
+$("addPBButton").onclick = () => {
+  if (!selectedAthlete) {
+    alert("Select athlete first");
+    return;
+  }
+  $("pbModalBackdrop").style.display = "flex";
 };
 
-// -------------------------------
-// COMPETITION GRAPH
-// -------------------------------
+$("pbCancel").onclick = () => {
+  $("pbModalBackdrop").style.display = "none";
+};
+
+$("pbSave").onclick = () => {
+  if (!selectedAthlete) {
+    alert("No athlete selected");
+    return;
+  }
+
+  const event = normalizeEventName($("pbEvent").value);
+  const time = $("pbTime").value.trim();
+  const date = convertDate($("pbDate").value.trim());
+  const venue = $("pbVenue").value.trim();
+
+  if (!time || !date) {
+    alert("Please enter time and date");
+    return;
+  }
+  if (!timeToSeconds(time, event)) {
+    alert("Please enter a valid time, e.g. 4:32 or 55.4");
+    return;
+  }
+
+  ensureAthleteDefaults(selectedAthlete);
+  selectedAthlete.pbs.push({ event, time: formatTimeDisplay(time, event), date, venue });
+  sortPBs(selectedAthlete.pbs);
+
+  saveData();
+  updatePBTable();
+
+  $("pbTime").value = "";
+  $("pbDate").value = "";
+  $("pbVenue").value = "";
+  $("pbModalBackdrop").style.display = "none";
+};
+
+/* =========================================================
+   COMPETITION RESULTS
+========================================================= */
 let competitionYearlyChart = null;
 
-/* =========================================================
-   UNIFIED EVENT COLOUR MAP (matches Athlete Page)
-========================================================= */
-const eventColours = {
-  "200m": "#ff0000",
-  "400m": "#ff8800",
-  "800m": "#ffaa00",
-  "1500m": "#00aa00",
-  "mile": "#0088ff",
-  "3k": "#aa00ff",
-  "5k": "#ff00aa",
-  "other": "#0077cc"
-};
-
-/* =========================================================
-   NORMALISE EVENT NAMES (ensures colours match)
-========================================================= */
-function normalizeEventName(event) {
-  event = event.toLowerCase();
-
-  if (event.includes("200")) return "200m";
-  if (event.includes("400")) return "400m";
-  if (event.includes("800")) return "800m";
-  if (event.includes("1500")) return "1500m";
-  if (event.includes("mile")) return "mile";
-  if (event.includes("3k") || event.includes("3000")) return "3k";
-  if (event.includes("5k") || event.includes("5000")) return "5k";
-
-  return "other";
-}
-
-/* =========================================================
-   FORMAT RACE TIME (mm:ss.xx)
-========================================================= */
-function formatRaceTime(seconds) {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  const secsFormatted = secs.toFixed(2).padStart(5, "0");
-  return `${mins}:${secsFormatted}`;
-}
-
-/* =========================================================
-   FORMAT DATE (ISO → UK dd/mm/yyyy)
-========================================================= */
-function formatDateUK(iso) {
-  const [y, m, d] = iso.split("-");
-  return `${d}/${m}/${y}`;
-}
-/* =========================================================
-   FORMAT TIME (convert 2.13 → 2:13)
-========================================================= */
-function formatTimeDisplay(t) {
-  // If already formatted (contains ":"), return as-is
-  if (t.includes(":")) return t;
-
-  // Convert "2.13" → "2:13"
-  if (t.includes(".")) {
-    const [mins, secs] = t.split(".");
-    return `${mins}:${secs.padStart(2, "0")}`;
-  }
-
-  return t;
-}
-/* =========================================================
-   CONVERT "m:ss" → total seconds
-========================================================= */
-function timeToSeconds(t) {
-  t = String(t);
-
-  if (t.includes(":")) {
-    const [m, s] = t.split(":");
-    return Number(m) * 60 + Number(s);
-  }
-
-  if (t.includes(".")) {
-    const [m, s] = t.split(".");
-    return Number(m) * 60 + Number(s);
-  }
-
-  return Number(t);
-}
-
-/* =========================================================
-   TREND LINE CALCULATOR
-========================================================= */
 function getTrendLine(data) {
   const n = data.length;
   if (n < 2) return [];
 
   const xs = data.map((_, i) => i);
-  const ys = data;
+  const sumX = xs.reduce((a, b) => a + b, 0);
+  const sumY = data.reduce((a, b) => a + b, 0);
+  const sumXY = xs.reduce((a, x, i) => a + x * data[i], 0);
+  const sumXX = xs.reduce((a, x) => a + x * x, 0);
 
-  const sumX = xs.reduce((a,b)=>a+b,0);
-  const sumY = ys.reduce((a,b)=>a+b,0);
-  const sumXY = xs.reduce((a,b,i)=>a + b*ys[i],0);
-  const sumXX = xs.reduce((a,b)=>a + b*b,0);
+  const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
+  const intercept = (sumY - slope * sumX) / n;
 
-  const slope = (n*sumXY - sumX*sumY) / (n*sumXX - sumX*sumX);
-  const intercept = (sumY - slope*sumX) / n;
-
-  return xs.map(x => slope*x + intercept);
+  return xs.map(x => slope * x + intercept);
 }
 
-/* =========================================================
-   MAIN COMPETITION GRAPH FUNCTION
-========================================================= */
 function updateCompetitionYearlyTracker(a) {
-  const ctx = document.getElementById("competitionTimesChart").getContext("2d");
-  const selectedYear = document.getElementById("yearSelect").value;
+  const canvas = $("competitionTimesChart");
+  if (!canvas || typeof Chart === "undefined") return;
 
-const results = a.competitionResults
-  .filter(r => {
-    const parts = r.date.split("/");   // dd/mm/yyyy
-    const year = parts[2];             // yyyy
+  const selectedYear = $("yearSelect").value;
 
-    return !selectedYear || year == selectedYear;
-  })
-  .sort((a, b) => {
-    // Convert dd/mm/yyyy → yyyy-mm-dd for sorting
-    const [dA, mA, yA] = a.date.split("/");
-    const [dB, mB, yB] = b.date.split("/");
-    return new Date(`${yA}-${mA}-${dA}`) - new Date(`${yB}-${mB}-${dB}`);
-  });
+  const results = (a.competitionResults || [])
+    .map(r => ({ ...r, iso: convertDate(r.date) }))
+    .filter(r => r.iso && (!selectedYear || r.iso.startsWith(selectedYear)))
+    .sort((x, y) => x.iso.localeCompare(y.iso));
 
+  const labels = results.map(r => formatDateUK(r.iso));
+  const events = [...new Set(results.map(r => normalizeEventName(r.event)))];
 
-  // Group results by event
-  const grouped = {};
-  results.forEach(r => {
-    const event = normalizeEventName(r.event);
-    if (!grouped[event]) grouped[event] = [];
-    grouped[event].push(r);
-  });
-
-  // Build datasets WITH trend lines
   const datasets = [];
 
-  Object.keys(grouped).forEach(event => {
-    const eventResults = grouped[event];
+  events.forEach(event => {
+    const colour = eventColours[event] || eventColours.other;
 
-    // ⭐ invert times so faster = upward trend
-   const times = eventResults.map(r => -timeToSeconds(r.time));
+    // inverted so faster = higher on the chart; null where this event has no result
+    const values = results.map(r =>
+      normalizeEventName(r.event) === event ? -timeToSeconds(r.time, event) : null
+    );
 
-
-    // Main event line
     datasets.push({
       label: event,
-      data: times,
-      borderColor: eventColours[event],
+      data: values,
+      borderColor: colour,
       backgroundColor: "rgba(0,0,0,0)",
       borderWidth: 3,
       tension: 0.3,
-      pointRadius: 5
+      pointRadius: 5,
+      spanGaps: true
     });
 
-    // Trend line
-    const trend = getTrendLine(times);
+    const idx = [];
+    values.forEach((v, i) => { if (v !== null) idx.push(i); });
+    const trend = getTrendLine(idx.map(i => values[i]));
 
-    datasets.push({
-      label: event + " Trend",
-      data: trend,
-      borderColor: eventColours[event],
-      borderWidth: 2,
-      borderDash: [6, 6],
-      pointRadius: 0,
-      tension: 0
-    });
+    if (trend.length) {
+      const trendFull = results.map(() => null);
+      idx.forEach((i, k) => { trendFull[i] = trend[k]; });
+      datasets.push({
+        label: event + " Trend",
+        data: trendFull,
+        borderColor: colour,
+        borderWidth: 2,
+        borderDash: [6, 6],
+        pointRadius: 0,
+        tension: 0,
+        spanGaps: true
+      });
+    }
   });
 
   if (competitionYearlyChart) competitionYearlyChart.destroy();
 
-  competitionYearlyChart = new Chart(ctx, {
+  competitionYearlyChart = new Chart(canvas.getContext("2d"), {
     type: "line",
-    data: {
-      labels: results.map(r => formatDateUK(r.date)),
-      datasets: datasets
-    },
+    data: { labels, datasets },
     options: {
       scales: {
         x: { title: { display: true, text: "Date" } },
         y: {
           title: { display: true, text: "Time" },
-          ticks: {
-            // ⭐ convert negative values back to positive for display
-            callback: value => formatRaceTime(Math.abs(value))
-          }
+          ticks: { callback: value => formatRaceTime(Math.abs(value)) }
         }
       },
       plugins: {
         tooltip: {
           callbacks: {
-            label: function(ctx) {
-              const r = results[ctx.dataIndex];
-              return `${normalizeEventName(r.event)}: ${formatTimeDisplay(r.time)}`;
-
-            }
+            label: ctx => `${ctx.dataset.label}: ${formatRaceTime(Math.abs(ctx.parsed.y))}`
           }
         }
       }
@@ -614,198 +949,54 @@ const results = a.competitionResults
   });
 }
 
-/* =========================================================
-   DATE CONVERSION (GLOBAL)
-========================================================= */
-function convertDate(rawDate) {
-  const [dd, mm, yyyy] = rawDate.split("/");
-  return `${dd}/${mm}/${yyyy}`;  // keep UK format
-}
-
-/* =========================================================
-   ADD COMPETITION RESULT
-========================================================= */
 function addCompetitionResult() {
   if (!selectedAthlete) {
     alert("Select an athlete first.");
     return;
   }
 
-  const event = document.getElementById("compEvent").value.trim();
-  const rawDate = document.getElementById("compDate").value;
-  const timeStr = String(document.getElementById("compTime").value).trim();
-  const venue = document.getElementById("compVenue").value.trim();
+  const eventRaw = $("compEvent").value.trim();
+  const rawDate = $("compDate").value.trim();
+  const timeStr = $("compTime").value.trim();
+  const venue = $("compVenue").value.trim();
 
-  if (!event || !rawDate || !timeStr || !venue) {
+  if (!eventRaw || !rawDate || !timeStr || !venue) {
     alert("Please enter event, date, time and venue.");
     return;
   }
 
   const date = convertDate(rawDate);
-  const formattedTime = formatTimeDisplay(timeStr);
+  if (!date) {
+    alert("Please enter the date as DD/MM/YYYY.");
+    return;
+  }
 
+  const event = normalizeEventName(eventRaw);
+  if (!timeToSeconds(timeStr, event)) {
+    alert("Please enter a valid time, e.g. 2:13 or 55.4");
+    return;
+  }
+
+  ensureAthleteDefaults(selectedAthlete);
   selectedAthlete.competitionResults.push({
-    event,
+    event: event === "other" ? eventRaw : event,
     date,
-    time: formattedTime,
+    time: formatTimeDisplay(timeStr, event),
     venue
   });
 
   saveData();
   updatePBFromCompetitionResults(selectedAthlete);
+  saveData();
   updateCompetitionYearlyTracker(selectedAthlete);
-  selectAthlete(selectedAthlete.id);
+  updateAthleteCompetitionList(selectedAthlete);
 
-  document.getElementById("compEvent").value = "";
-  document.getElementById("compDate").value = "";
-  document.getElementById("compTime").value = "";
-  document.getElementById("compVenue").value = "";
+  ["compEvent", "compDate", "compTime", "compVenue"].forEach(id => { $(id).value = ""; });
 }
 
-/* =========================================================
-   DATE FORMAT HELPERS
-========================================================= */
-function convertDOBToISO(raw) {
-  // Converts DD/MM/YYYY → YYYY-MM-DD for <input type="date">
-  if (!raw || !raw.includes("/")) return raw;
-  const [d, m, y] = raw.split("/");
-  return `${y}-${m}-${d}`;
-}
-
-function convertDOBToUKFormat(raw) {
-  // Converts YYYY-MM-DD → DD/MM/YYYY for storage + age calculations
-  if (!raw || !raw.includes("-")) return raw;
-  const [y, m, d] = raw.split("-");
-  return `${d}/${m}/${y}`;
-}
-
-
-/* =========================================================
-   SELECT ATHLETE
-========================================================= */
-
-function selectAthlete(id) {
-
-  console.log("Selected ID:", id);
-
-  console.log("Athletes:", athletes);
-
-  selectedAthlete =
-    athletes.find(a =>
-      String(a.id) === String(id)
-    );
-
-  console.log(
-    "Found Athlete:",
-    selectedAthlete
-  );
-   console.log(
-  "DOB:",
-  selectedAthlete.dob
-);
-
-  if (!selectedAthlete) {
-
-    alert("Athlete not found");
-
-    return;
-
-  }
-
-  selectedAthlete.competitionResults ||= [];
-  selectedAthlete.sessions ||= {};
-
-  const dobNorm =
-    normaliseDob(
-      selectedAthlete.dob || ""
-    );
-console.log("DOB:", selectedAthlete.dob);
-console.log("DOB NORM:", dobNorm);
-
-const days = getTrainingDaysByAge(dobNorm);
-
-console.log("TRAINING DAYS:", days);
-  document.getElementById("athleteName").value =
-    selectedAthlete.name || "";
-
-  document.getElementById("athleteDOB").value =
-    convertDOBToISO(
-      selectedAthlete.dob || ""
-    );
-
-  document.getElementById("ageGroupDisplay").innerText =
-    getScottishAthleticsAgeGroup(dobNorm);
-
-  document.getElementById("nextAgeGroup").innerText =
-    getNextAgeGroup(dobNorm);
-
-  document.getElementById("ageGroupMovement").innerText =
-    getAgeGroupMovement(selectedAthlete);
-
- updateTrainingDaysDisplay(dobNorm);
-updateTrainingPageDays(dobNorm);
-
-
-  updatePBTable();
-
-  updatePBFromCompetitionResults(
-    selectedAthlete
-  );
-
-  updateCompetitionYearlyTracker(
-    selectedAthlete
-  );
-
-  document.getElementById("trainingAthleteAge").innerText =
-    getAgeOnNextOct1(dobNorm);
-
-  updateAthleteCompetitionList(
-    selectedAthlete
-  );
-
-if (typeof updateAgeGroupCountdown === "function") {
-  updateAgeGroupCountdown();
-}
-
-if (typeof updateTrainingPageCountdown === "function") {
-  updateTrainingPageCountdown();
-}
-
-  // Sync Training dropdown
-  const athleteSelect =
-    document.getElementById("athleteSelect");
-
-  if (athleteSelect) {
-
-    athleteSelect.value =
-      selectedAthlete.id;
-
-  }
-
-  // Show profile card
-  document.getElementById("athleteProfileCard").style.display =
-    "block";
-
-}
-
-/* =========================================================
-   TRAINING DAYS DISPLAY (ATHLETE PAGE)
-========================================================= */
-function updateTrainingDaysDisplay(dob) {
-  const dobNorm = normaliseDob(dob);
-  const days = getTrainingDaysByAge(dobNorm);
-
-  document.getElementById("athleteTrainingDays").innerText =
-    days.length ? days.join(", ") : "N/A";
-}
-
-/* =========================================================
-   COMPETITION LIST + DELETE BUTTONS
-========================================================= */
 function updateAthleteCompetitionList(a) {
-  const list = document.getElementById("competitionList");
-
-  const results = a.competitionResults;
+  const list = $("competitionList");
+  const results = a.competitionResults || [];
 
   if (!results.length) {
     list.innerHTML = `<div class="empty">No competition results recorded</div>`;
@@ -814,828 +1005,218 @@ function updateAthleteCompetitionList(a) {
 
   list.innerHTML = results.map((r, index) => `
     <div class="comp-item">
-     <span>${formatDateUK(r.date)} — ${normalizeEventName(r.event)} — ${formatTimeDisplay(r.time)} — ${r.venue}</span>
-
-
+      <span>${escapeHtml(formatDateUK(r.date))} — ${escapeHtml(normalizeEventName(r.event) === "other" ? r.event : normalizeEventName(r.event))} — ${escapeHtml(formatTimeDisplay(r.time, r.event))} — ${escapeHtml(r.venue)}</span>
       <button class="delete-comp-btn" data-index="${index}">🗑️</button>
-    </div>
-  `).join("");
+    </div>`).join("");
 
-  // ⭐ Delete handler
-  document.querySelectorAll(".delete-comp-btn").forEach(btn => {
-  btn.onclick = () => {
-    const i = Number(btn.dataset.index);
-
-    a.competitionResults.splice(i, 1);
-    saveData();
-
-    updateAthleteCompetitionList(a);
-    updateCompetitionYearlyTracker(a);
-
-    // ⭐ STEP 4 — Auto-update PBs after deleting a result
-    updatePBFromCompetitionResults(a);
-  };
-});
-
-}
-
-/* =========================================================
-   TRAINING PAGE DAYS
-========================================================= */
-function updateTrainingPageDays(dob) {
-  const days = getTrainingDaysByAge(dob);
-  document.getElementById("trainingPageDays").innerText =
-    days.length ? days.join(", ") : "N/A";
-}
-
-
-
-
-/* =========================================================
-   DOB FORMAT HELPERS
-========================================================= */
-function convertDOBToISO(raw) {
-  if (!raw || !raw.includes("/")) return raw;
-  const [d, m, y] = raw.split("/");
-  return `${y}-${m}-${d}`;
-}
-
-function convertDOBToUKFormat(raw) {
-  if (!raw || !raw.includes("-")) return raw;
-  const [y, m, d] = raw.split("-");
-  return `${d}/${m}/${y}`;
-}
-
-
-/* =========================================================
-   SCOTTISH ATHLETICS AGE GROUP SYSTEM (COMPETITION AGE)
-   Age groups based on age on 1 January of the competition year
-========================================================= */
-
-// Convert DD/MM/YYYY → YYYY-MM-DD
-function normaliseDob(dob) {
-  if (dob.includes("/")) {
-    const [d, m, y] = dob.split("/");
-    return `${y}-${m}-${d}`;
-  }
-  return dob;
-}
-
-// Determine competition year
-// Before 1 Oct → compYear = this year
-// On/after 1 Oct → compYear = next year
-function getCompetitionYear() {
-  const today = new Date();
-  const year = today.getFullYear();
-  const oct1 = new Date(year, 9, 1);
-  return today < oct1 ? year : year + 1;
-}
-
-// Next competition year
-function getNextCompetitionYear() {
-  return getCompetitionYear() + 1;
-}
-
-/* =========================================================
-   CURRENT AGE GROUP (competition age)
-========================================================= */
-function getScottishAthleticsAgeGroup(dob) {
-  dob = normaliseDob(dob);
-  const birthYear = parseInt(dob.split("-")[0], 10);
-
-  const compYear = getCompetitionYear();
-  const compAge = compYear - birthYear; // age on 1 Jan of compYear
-
-  if (compAge <= 11) return "U12";
-  if (compAge <= 13) return "U14";
-  if (compAge <= 15) return "U16";
-  if (compAge <= 17) return "U18";
-  if (compAge <= 19) return "U20";
-  return "SEN";
-}
-
-/* =========================================================
-   NEXT AGE GROUP (next competition age)
-========================================================= */
-function getNextAgeGroup(dob) {
-  dob = normaliseDob(dob);
-  const birthYear = parseInt(dob.split("-")[0], 10);
-
-  const nextCompYear = getNextCompetitionYear();
-  const nextCompAge = nextCompYear - birthYear;
-
-  if (nextCompAge <= 11) return "U12";
-  if (nextCompAge <= 13) return "U14";
-  if (nextCompAge <= 15) return "U16";
-  if (nextCompAge <= 17) return "U18";
-  if (nextCompAge <= 19) return "U20";
-  return "SEN";
-}
-
-/* =========================================================
-   MOVEMENT
-========================================================= */
-function getAgeGroupMovement(athlete) {
-  const current = getScottishAthleticsAgeGroup(athlete.dob);
-  const next = getNextAgeGroup(athlete.dob);
-
-  if (current === next) {
-    return `Stays in ${current}`;
-  }
-  return `Moves from ${current} → ${next}`;
-}
-
-/* =========================================================
-   TRAINING DAYS BASED ON COMPETITION AGE
-========================================================= */
-function getTrainingDaysByAge(dob) {
-  const ageGroup = getScottishAthleticsAgeGroup(dob);
-
-  if (ageGroup === "U12") return ["Mon", "Wed"];
-  if (ageGroup === "U14") return ["Mon", "Wed"];
-  if (ageGroup === "U16") return ["Mon", "Wed", "Sat"];
-  if (ageGroup === "U18") return ["Mon", "Wed", "Sat", "Sun"];
-  if (ageGroup === "U20" || ageGroup === "SEN")
-    return ["Mon", "Tue", "Wed", "Thu", "Sat", "Sun"];
-
-  return [];
-}
-
-
-/* =========================================================
-   COUNTDOWN TO NEXT 1 OCTOBER
-========================================================= */
-function getNextOct1Date() {
-  const today = new Date();
-  const year = today.getFullYear();
-  const thisOct1 = new Date(year, 9, 1);
-  return today < thisOct1 ? thisOct1 : new Date(year + 1, 9, 1);
-}
-
-function getAgeOnNextOct1(dob) {
-  const normalizedDob = normaliseDob(dob || "");
-  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(normalizedDob);
-
-  if (!match) return "—";
-
-  const birthYear = Number(match[1]);
-  const birthMonth = Number(match[2]);
-  const birthDay = Number(match[3]);
-
-  const nextOct1 = getNextOct1Date();
-  let age = nextOct1.getFullYear() - birthYear;
-
-  // A birthday after 1 October hasn't happened yet on that date.
-  if (birthMonth > 10 || (birthMonth === 10 && birthDay > 1)) {
-    age--;
-  }
-
-  return age;
-}
-
-function getDaysUntilAgeGroupChange() {
-  const today = new Date();
-  const nextOct1 = getNextOct1Date();
-  return Math.ceil((nextOct1 - today) / (1000 * 60 * 60 * 24));
-}
-
-/* =========================================================
-   AUTO-DETECT PB FROM COMPETITION RESULTS
-========================================================= */
-function updatePBFromCompetitionResults(a) {
-
-  // Ensure PBs exist
-  a.personalBests ||= {};
-
-  // Loop through all competition results
-  a.competitionResults.forEach(r => {
-    const event = normalizeEventName(r.event);
-    const time = r.time;
-
-    // If no PB exists yet for this event → set it
-    if (!a.personalBests[event]) {
-      a.personalBests[event] = time;
-      return;
-    }
-
-    // If this result is faster → update PB
-    if (time < a.personalBests[event]) {
-      a.personalBests[event] = time;
-    }
+  list.querySelectorAll(".delete-comp-btn").forEach(btn => {
+    btn.onclick = () => {
+      a.competitionResults.splice(Number(btn.dataset.index), 1);
+      updatePBFromCompetitionResults(a);
+      saveData();
+      updateAthleteCompetitionList(a);
+      updateCompetitionYearlyTracker(a);
+    };
   });
-
-  // Refresh PB table
-  updatePBTable();
 }
 
-/* =========================================================
-   ADD NEW PB (PROFILE PAGE)
-========================================================= */
-function saveNewPB() {
-  if (!selectedAthlete) {
-    alert("No athlete selected.");
-    return;
-  }
-
-  const eventRaw = document.getElementById("pbEvent").value.trim();
-  const time = document.getElementById("pbTime").value.trim();
-  const rawDate = document.getElementById("pbDate").value.trim();
-  const venue = document.getElementById("pbVenue").value.trim();
-
-  if (!eventRaw || !time || !rawDate) {
-    alert("Please fill in event, time and date.");
-    return;
-  }
-
-  const event = normalizeEventName(eventRaw);
-  const date = convertDate(rawDate);   // ⭐ FIXED
-
-  if (!date) {
-    alert("Invalid date format");
-    return;
-  }
-
-  selectedAthlete.pbs ||= [];
-  selectedAthlete.pbs.push({ event, time, date, venue });
-
-  saveData();
-  updatePBTable();
-}
-
-/* =========================================================
-   SAVE ATHLETE PROFILE
-========================================================= */
-
-document.getElementById("saveAthleteButton").onclick = () => {
-
-  if (!selectedAthlete) {
-
-    alert("Select an athlete first.");
-
-    return;
-
-  }
-
-  const name =
-    document.getElementById("athleteName").value.trim();
-
-  const rawDob =
-    document.getElementById("athleteDOB").value.trim();
-
-  if (!name) {
-
-    alert("Enter a name");
-
-    return;
-
-  }
-
-  if (!rawDob) {
-
-    alert("Enter date of birth");
-
-    return;
-
-  }
-
-  const dob =
-    convertDOBToUKFormat(rawDob);
-
-  const ageGroup =
-    getScottishAthleticsAgeGroup(dob);
-
-  db.collection("users")
-    .doc(selectedAthlete.id)
-    .update({
-
-      name: name,
-
-      dob: dob,
-
-      ageGroup: ageGroup
-
-    })
-
-    .then(() => {
-
-      alert("Athlete profile saved.");
-
-      loadCoachAthletes();
-
-    })
-
-    .catch(error => {
-
-      console.error(error);
-
-      alert("Error saving athlete profile.");
-
-    });
-
-};
-
-
-/* =========================================================
-   SAVE ATHLETE EDITS (HOME PAGE)
-========================================================= */
-
-function saveAthleteEdits(id) {
-
-  const athlete =
-    athletes.find(a => a.id === id);
-
-  if (!athlete) return;
-
-  athlete.emergency =
-    document.getElementById(`editEmergency-${id}`).value;
-
-  athlete.relationship =
-    document.getElementById(`editRelationship-${id}`).value;
-
-  const rawDob =
-    document.getElementById(`editDob-${id}`).value;
-
-  athlete.dob =
-    convertDOBToUKFormat(rawDob);
-
-  athlete.ageGroup =
-    getScottishAthleticsAgeGroup(athlete.dob);
-
-  saveData();
-
-  // Refresh athlete/training sections ONLY
- loadCoachAthletes();
-  updateTrainingDropdown();
-  updatePBTable();
-
-  alert("Athlete updated.");
-
-}
-
-/* =========================================================
-   DELETE ATHLETE (PROFILE CARD)
-========================================================= */
-const deleteProfileBtn = document.createElement("button");
-deleteProfileBtn.innerText = "Delete Athlete";
-deleteProfileBtn.className = "delete-btn";
-document.querySelector("#athlete .card").appendChild(deleteProfileBtn);
-
-deleteProfileBtn.onclick = () => {
-  if (!selectedAthlete) return alert("No athlete selected");
-
-  athletes = athletes.filter(a => a.id !== selectedAthlete.id);
-  selectedAthlete = null;
-
-  saveData();
-
-loadCoachAthletes();
-  updateTrainingDropdown();
-  updatePBTable();
-};
-
-
-/* =========================================================
-   RENDER HOME ATHLETE LIST
-========================================================= */
-function renderHomeAthleteList() {
-  // Disabled - Athlete List now uses loadCoachAthletes()
-}
-/* =========================================================
-   PB SYSTEM (MODAL)
-========================================================= */
-document.getElementById("addPBButton").onclick = addPB;
-
-function addPB() {
-  if (!selectedAthlete) {
-    alert("Select athlete first");
-    return;
-  }
-  document.getElementById("pbModalBackdrop").style.display = "flex";
-}
-
-document.getElementById("pbCancel").onclick = () => {
-  document.getElementById("pbModalBackdrop").style.display = "none";
-};
-
-document.getElementById("pbSave").onclick = () => {
-  if (!selectedAthlete) {
-    alert("No athlete selected");
-    return;
-  }
-
-  const eventRaw = document.getElementById("pbEvent").value.trim();
-  const time = document.getElementById("pbTime").value.trim();
-  const rawDate = document.getElementById("pbDate").value.trim();
-  const venue = document.getElementById("pbVenue").value.trim();
-
-  if (!time || !rawDate) {
-    alert("Please enter time and date");
-    return;
-  }
-
-  const event = normalizeEventName(eventRaw);
-
-  // ⭐ Correct date conversion
-  const date = convertDate(rawDate);
-
-  selectedAthlete.pbs.push({ event, time, date, venue });
-
-  saveData();
-  updatePBTable();
-
-  document.getElementById("pbModalBackdrop").style.display = "none";
-};
-
-
-/* =========================================================
-   UPDATE PB TABLE
-========================================================= */
-function updatePBTable() {
-  const body = document.getElementById("pbBody");
-
-  if (!selectedAthlete || !selectedAthlete.pbs) {
-    body.innerHTML = "";
-    return;
-  }
-
-  if (selectedAthlete.pbs.length === 0) {
-    body.innerHTML = `
-      <tr>
-        <td colspan="5" style="text-align:center; opacity:0.6;">
-          No personal bests recorded
-        </td>
-      </tr>
-    `;
-    return;
-  }
-
-  body.innerHTML = selectedAthlete.pbs.map((pb, index) => {
-    const event = normalizeEventName(pb.event);
-    const dateUK = formatDateUK(pb.date);
-    const colour = eventColours[event];
-
-    return `
-      <tr style="color:${colour}">
-        <td>${event}</td>
-        <td>${pb.time}</td>
-        <td>${dateUK}</td>
-        <td>${pb.venue || ""}</td>
-        <td>
-          <button class="bin-btn" onclick="deletePB(${index})">🗑️</button>
-        </td>
-      </tr>
-    `;
-  }).join("");
-}
-
-/* =========================================================
-   DELETE PB
-========================================================= */
-function deletePB(index) {
-  selectedAthlete.pbs.splice(index, 1);
-  saveData();
-  updatePBTable();
-}
-
-/* =========================================================
-   TRAINING PAGE DROPDOWN
-========================================================= */
-function updateTrainingDropdown() {
-  const dd = document.getElementById("athleteSelect");
-
-  dd.innerHTML = `
-    <option value="">Select athlete</option>
-    ${athletes.map(a => `<option value="${a.id}">${a.name}</option>`).join("")}
-  `;
-}
+$("yearSelect").addEventListener("change", () => {
+  if (selectedAthlete) updateCompetitionYearlyTracker(selectedAthlete);
+});
 
 /* =========================================================
    TRAINING PAGE
 ========================================================= */
+function updateTrainingDropdown() {
+  const dd = $("athleteSelect");
+  const previous = dd.value;
 
-const trainingDropdown = document.getElementById("athleteSelect");
+  dd.innerHTML = `<option value="">Select athlete</option>` +
+    athletes.map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join("");
 
-trainingDropdown.addEventListener("change", updateTrainingPage);
-document.getElementById("monthSelect").addEventListener("change", updateTrainingMonth);
-
-function updateTrainingMonth() {
-  if (!selectedAthlete) return;
-
-  const month = Number(document.getElementById("monthSelect").value);
-
-  // ⭐ Update calendar using selected athlete + selected month
-  updateMonthCalendar(selectedAthlete, month);
+  if (previous && athletes.some(a => String(a.id) === previous)) {
+    dd.value = previous;
+  } else if (selectedAthlete) {
+    dd.value = String(selectedAthlete.id);
+  }
 }
 
-
 function updateTrainingPage() {
-  const id = Number(document.getElementById("athleteSelect").value);
-  const a = athletes.find(x => x.id === id);
-
+  const id = $("athleteSelect").value;
+  const a = athletes.find(x => String(x.id) === id);
   if (!a) return;
 
   selectedAthlete = a;
+  ensureAthleteDefaults(a);
 
-  document.getElementById("trainingAthleteName").innerText = a.name;
-
-  // Age group display is fine
-  document.getElementById("trainingAthleteAge").innerText = a.ageGroup;
-
-  // ⭐ FIXED — now uses DOB, not age group
+  $("trainingAthleteName").innerText = a.name;
+  $("trainingAthleteAge").innerText = trainingAgeText(a.dob);
   updateTrainingPageDays(a.dob);
-
+  updateTrainingPageCountdown();
   updateMonthCalendar(a);
 }
 
+$("athleteSelect").addEventListener("change", updateTrainingPage);
 
-/* =========================================================
-   TRAINING CALENDAR — MONTH + DAY STORAGE + WEEKDAY HEADERS
-========================================================= */
+$("monthSelect").addEventListener("change", () => {
+  if (selectedAthlete) updateMonthCalendar(selectedAthlete);
+});
+
 function updateMonthCalendar(a, forcedMonth = null) {
   selectedAthlete = a;
+  ensureAthleteDefaults(a);
 
-  const monthName = document.getElementById("calendarMonth");
-  const grid = document.getElementById("monthGrid");
+  const grid = $("monthGrid");
   const year = new Date().getFullYear();
+  const month = forcedMonth !== null ? forcedMonth : Number($("monthSelect").value);
 
-  // Determine selected month
-  const month = forcedMonth !== null
-    ? forcedMonth
-    : Number(document.getElementById("monthSelect").value);
+  const monthNames = ["January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"];
+  const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-  const monthNames = [
-    "January","February","March",
-    "April","May","June",
-    "July","August","September",
-    "October","November","December"
-  ];
-
-  const dayNames = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-
-  monthName.innerText = monthNames[month];
+  $("calendarMonth").innerText = monthNames[month];
   grid.innerHTML = "";
 
-  // ⭐ Add weekday header row
   const headerRow = document.createElement("div");
   headerRow.classList.add("calendar-header-row");
-
   dayNames.forEach(d => {
     const h = document.createElement("div");
     h.classList.add("calendar-header");
     h.innerText = d;
     headerRow.appendChild(h);
   });
-
   grid.appendChild(headerRow);
 
-  // Determine days in month
   const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const firstDayIndex = (new Date(year, month, 1).getDay() + 6) % 7; // Mon = 0
 
-  // Determine weekday of the 1st (convert JS Sun=0 → Mon=0)
-  const firstDayIndex = (new Date(year, month, 1).getDay() + 6) % 7;
+  if (!a.sessions[month]) a.sessions[month] = {};
 
- // Ensure month exists in athlete data
-if (!a.sessions) a.sessions = {};
-if (!a.sessions[month]) a.sessions[month] = {};
-
-// ⭐ Add blank boxes before day 1
-for (let i = 0; i < firstDayIndex; i++) {
-  const blank = document.createElement("div");
-  blank.classList.add("day-box", "blank-day");
-  grid.appendChild(blank);
-}
-
-// ⭐ Add actual day boxes
-for (let day = 1; day <= daysInMonth; day++) {
-  const box = document.createElement("div");
-  box.classList.add("day-box");
-
-  const weekdayIndex = (firstDayIndex + day - 1) % 7;
-  const weekdayName = dayNames[weekdayIndex];
-
-  const wd = document.createElement("div");
-  wd.classList.add("weekday");
-  wd.innerText = weekdayName;
-
-  const dn = document.createElement("div");
-  dn.classList.add("day-number");
-  dn.innerText = day;
-
-  box.appendChild(wd);
-  box.appendChild(dn);
-
-  const session = a.sessions[month][day];
-  if (session) {
-    box.classList.add(`intensity-${session.intensity}`);
-
-    const textDiv = document.createElement("div");
-    textDiv.classList.add("day-text");
-    textDiv.innerText = session.text;
-    box.appendChild(textDiv);
+  for (let i = 0; i < firstDayIndex; i++) {
+    const blank = document.createElement("div");
+    blank.classList.add("day-box", "blank-day");
+    grid.appendChild(blank);
   }
 
-  box.onclick = () => openSessionEditor(day);
-  grid.appendChild(box);
+  for (let day = 1; day <= daysInMonth; day++) {
+    const box = document.createElement("div");
+    box.classList.add("day-box");
+
+    const wd = document.createElement("div");
+    wd.classList.add("weekday");
+    wd.innerText = dayNames[(firstDayIndex + day - 1) % 7];
+
+    const dn = document.createElement("div");
+    dn.classList.add("day-number");
+    dn.innerText = day;
+
+    box.appendChild(wd);
+    box.appendChild(dn);
+
+    const session = a.sessions[month][day];
+    if (session) {
+      box.classList.add(`intensity-${session.intensity}`);
+      const textDiv = document.createElement("div");
+      textDiv.classList.add("day-text");
+      textDiv.innerText = session.text;
+      box.appendChild(textDiv);
+    }
+
+    box.onclick = () => openSessionEditor(day);
+    grid.appendChild(box);
+  }
+
+  updateIntensitySummary(a);
+  updateYearIntensityGraph(a);
 }
 
-updateIntensitySummary(a);
-updateIntensityPercent(a);
-updateYearIntensityGraph(a);
-
-}   // closes updateMonthCalendar
-
-/* =========================================================
-   MONTH SELECT — AUTO UPDATE CALENDAR + GRAPH
-========================================================= */
-document.getElementById("monthSelect").onchange = () => {
-  if (selectedAthlete) {
-    updateMonthCalendar(selectedAthlete);
-    updateYearIntensityGraph(selectedAthlete);
-  }
-};
-
-
-/* =========================================================
-   SESSION EDITOR
-========================================================= */
+/* SESSION EDITOR */
 function openSessionEditor(day) {
+  if (!selectedAthlete) {
+    alert("Select an athlete first.");
+    return;
+  }
+
   selectedDay = day;
-  document.getElementById("modalBackdrop").style.display = "flex";
+  const month = Number($("monthSelect").value);
+  const session = selectedAthlete.sessions?.[month]?.[day] || { intensity: "rest", text: "" };
 
-  const month = Number(document.getElementById("monthSelect").value);
-
-  const session =
-    selectedAthlete.sessions?.[month]?.[day] ||
-    { intensity: "rest", text: "" };
-
-  document.getElementById("modalSession").value = session.text;
-  document.getElementById("modalIntensity").value = session.intensity;
+  $("modalSession").value = session.text;
+  $("modalIntensity").value = session.intensity;
+  $("modalBackdrop").style.display = "flex";
 }
 
-
-/* =========================================================
-   SAVE SESSION
-========================================================= */
-document.getElementById("modalSave").onclick = () => {
-  const text = document.getElementById("modalSession").value;
-  const intensity = document.getElementById("modalIntensity").value;
+$("modalSave").onclick = () => {
+  if (!selectedAthlete || selectedDay === null) return;
 
   const year = new Date().getFullYear();
-  const month = Number(document.getElementById("monthSelect").value);
+  const month = Number($("monthSelect").value);
 
-  if (!selectedAthlete.sessions) selectedAthlete.sessions = {};
+  ensureAthleteDefaults(selectedAthlete);
   if (!selectedAthlete.sessions[month]) selectedAthlete.sessions[month] = {};
 
-  const dateString =
-    `${year}-${String(month + 1).padStart(2, "0")}-${String(selectedDay).padStart(2, "0")}`;
-
   selectedAthlete.sessions[month][selectedDay] = {
-    intensity,
-    text,
-    date: dateString
+    intensity: $("modalIntensity").value,
+    text: $("modalSession").value,
+    date: `${year}-${String(month + 1).padStart(2, "0")}-${String(selectedDay).padStart(2, "0")}`
   };
 
   saveData();
   updateMonthCalendar(selectedAthlete);
-
-  document.getElementById("modalBackdrop").style.display = "none";
+  $("modalBackdrop").style.display = "none";
 };
 
+$("modalClear").onclick = () => {
+  if (!selectedAthlete || selectedDay === null) return;
 
-/* =========================================================
-   CLEAR SESSION
-========================================================= */
-document.getElementById("modalClear").onclick = () => {
-  const month = Number(document.getElementById("monthSelect").value);
-
-  if (selectedAthlete.sessions?.[month]) {
-    delete selectedAthlete.sessions[month][selectedDay];
-  }
+  const month = Number($("monthSelect").value);
+  if (selectedAthlete.sessions?.[month]) delete selectedAthlete.sessions[month][selectedDay];
 
   saveData();
   updateMonthCalendar(selectedAthlete);
-
-  document.getElementById("modalBackdrop").style.display = "none";
+  $("modalBackdrop").style.display = "none";
 };
 
-
-/* =========================================================
-   CANCEL EDITOR
-========================================================= */
-document.getElementById("modalCancel").onclick = () => {
-  document.getElementById("modalBackdrop").style.display = "none";
+$("modalCancel").onclick = () => {
+  $("modalBackdrop").style.display = "none";
 };
 
-/* =========================================================
-   INTENSITY SUMMARY + PERCENT
-========================================================= */
+/* INTENSITY SUMMARY + PERCENT */
+function countIntensities(a) {
+  const c = { rest: 0, low: 0, med: 0, high: 0, competition: 0 };
+  Object.values(a.sessions || {}).forEach(days => {
+    Object.values(days).forEach(s => {
+      if (s && c[s.intensity] !== undefined) c[s.intensity]++;
+    });
+  });
+  return c;
+}
 
 function updateIntensitySummary(a) {
+  const c = countIntensities(a);
+  const total = c.rest + c.low + c.med + c.high + c.competition;
+  const pct = n => (total === 0 ? "0%" : Math.round((n / total) * 100) + "%");
 
-  let rest = 0;
-  let low = 0;
-  let med = 0;
-  let high = 0;
-  let competition = 0;
+  const map = {
+    Rest: "rest", Low: "low", Med: "med", High: "high", Competition: "competition"
+  };
 
-  if (a.sessions) {
-
-    for (const month in a.sessions) {
-
-      for (const day in a.sessions[month]) {
-
-        const intensity =
-          a.sessions[month][day].intensity;
-
-        if (intensity === "rest") rest++;
-        if (intensity === "low") low++;
-        if (intensity === "med") med++;
-        if (intensity === "high") high++;
-        if (intensity === "competition") competition++;
-
-      }
-
-    }
-
-  }
-
-  document.getElementById("sumRest").innerText = rest;
-  document.getElementById("sumLow").innerText = low;
-  document.getElementById("sumMed").innerText = med;
-  document.getElementById("sumHigh").innerText = high;
-  document.getElementById("sumCompetition").innerText = competition;
-
+  Object.keys(map).forEach(label => {
+    const sum = $("sum" + label);
+    const per = $("pct" + label);
+    if (sum) sum.innerText = c[map[label]];
+    if (per) per.innerText = pct(c[map[label]]);
+  });
 }
 
-/* =========================================================
-   INTENSITY PERCENTAGES
-========================================================= */
-
-function updateIntensityPercent(a) {
-
-  let rest = 0;
-  let low = 0;
-  let med = 0;
-  let high = 0;
-  let competition = 0;
-
-  if (a.sessions) {
-
-    for (const month in a.sessions) {
-
-      for (const day in a.sessions[month]) {
-
-        const intensity =
-          a.sessions[month][day].intensity;
-
-        if (intensity === "rest") rest++;
-        if (intensity === "low") low++;
-        if (intensity === "med") med++;
-        if (intensity === "high") high++;
-        if (intensity === "competition") competition++;
-
-      }
-
-    }
-
-  }
-
-  const total =
-    rest + low + med + high + competition;
-
-  const pct = count =>
-    total === 0
-      ? "0%"
-      : Math.round((count / total) * 100) + "%";
-
-  if (document.getElementById("pctRest"))
-    document.getElementById("pctRest").innerText = pct(rest);
-
-  if (document.getElementById("pctLow"))
-    document.getElementById("pctLow").innerText = pct(low);
-
-  if (document.getElementById("pctMed"))
-    document.getElementById("pctMed").innerText = pct(med);
-
-  if (document.getElementById("pctHigh"))
-    document.getElementById("pctHigh").innerText = pct(high);
-
-  if (document.getElementById("pctCompetition"))
-    document.getElementById("pctCompetition").innerText = pct(competition);
-
-}
-
-/* =========================================================
-   YEARLY INTENSITY LINES GRAPH
-========================================================= */
-
+/* YEARLY INTENSITY GRAPH */
 let yearIntensityChart = null;
 
 function updateYearIntensityGraph(a) {
+  const canvas = $("yearIntensityChart");
+  if (!canvas || typeof Chart === "undefined") return;
 
-  if (!a.sessions) return;
-
-  const monthlyData = {
+  const monthly = {
     rest: Array(12).fill(0),
     low: Array(12).fill(0),
     med: Array(12).fill(0),
@@ -1643,538 +1224,297 @@ function updateYearIntensityGraph(a) {
     competition: Array(12).fill(0)
   };
 
-  // Loop through months
-  for (const month in a.sessions) {
-
-    // Loop through days
-    for (const day in a.sessions[month]) {
-
-      const session =
-        a.sessions[month][day];
-
-      if (!session || !session.date) continue;
-
-      const d = new Date(session.date);
-      const monthIndex = d.getMonth();
-
-      if (monthlyData[session.intensity]) {
-        monthlyData[session.intensity][monthIndex]++;
-      }
-
-    }
-
-  }
-
-  if (yearIntensityChart) {
-    yearIntensityChart.destroy();
-  }
-
-  const ctx =
-    document
-      .getElementById("yearIntensityChart")
-      .getContext("2d");
-
-  yearIntensityChart = new Chart(ctx, {
-
-    type: "line",
-
-    data: {
-
-      labels: [
-        "Jan","Feb","Mar",
-        "Apr","May","Jun",
-        "Jul","Aug","Sep",
-        "Oct","Nov","Dec"
-      ],
-
-      datasets: [
-
-        {
-          label: "Rest",
-          data: monthlyData.rest,
-          borderColor: "#d9d9d9",
-          tension: 0.3
-        },
-
-        {
-          label: "Low",
-          data: monthlyData.low,
-          borderColor: "#b3e6b3",
-          tension: 0.3
-        },
-
-        {
-          label: "Medium",
-          data: monthlyData.med,
-          borderColor: "#ffe680",
-          tension: 0.3
-        },
-
-        {
-          label: "High",
-          data: monthlyData.high,
-          borderColor: "#ff9999",
-          tension: 0.3
-        },
-
-        {
-          label: "Competition",
-          data: monthlyData.competition,
-          borderColor: "#80b3ff",
-          tension: 0.3
-        }
-
-      ]
-
-    },
-
-    options: {
-
-      responsive: true,
-
-      scales: {
-        y: {
-          beginAtZero: true,
-          title: {
-            display: true,
-            text: "Sessions per Month"
-          }
-        }
-      }
-
-    }
-
+  Object.keys(a.sessions || {}).forEach(month => {
+    Object.values(a.sessions[month]).forEach(s => {
+      if (s && monthly[s.intensity]) monthly[s.intensity][Number(month)]++;
+    });
   });
 
+  if (yearIntensityChart) yearIntensityChart.destroy();
+
+  yearIntensityChart = new Chart(canvas.getContext("2d"), {
+    type: "line",
+    data: {
+      labels: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+      datasets: [
+        { label: "Rest", data: monthly.rest, borderColor: "#d9d9d9", tension: 0.3 },
+        { label: "Low", data: monthly.low, borderColor: "#b3e6b3", tension: 0.3 },
+        { label: "Medium", data: monthly.med, borderColor: "#ffe680", tension: 0.3 },
+        { label: "High", data: monthly.high, borderColor: "#ff9999", tension: 0.3 },
+        { label: "Competition", data: monthly.competition, borderColor: "#80b3ff", tension: 0.3 }
+      ]
+    },
+    options: {
+      responsive: true,
+      scales: {
+        y: { beginAtZero: true, title: { display: true, text: "Sessions per Month" } }
+      }
+    }
+  });
 }
-/* =========================================================
-   COACH PAGE
-========================================================= */
-
-document.getElementById("generateNotesButton").onclick = () => {
-  const notes = document.getElementById("coachNotes").value;
-
-  if (!notes.trim()) {
-    alert("Enter some notes");
-    return;
-  }
-
-  alert("Coach Notes Generated:\n\n" + notes);
-};
 
 /* =========================================================
    NAVIGATION
 ========================================================= */
-
-function showPage(id) {
+function activatePage(id) {
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
-  document.getElementById(id).classList.add("active");
-
- if (id === "home") {
-  loadCoachAthletes();
+  $(id).classList.add("active");
 }
 
-  if (id === "coach") {
-    // nothing special yet
-  }
+function showPage(id) {
+  activatePage(id);
+
+  if (id === "home") loadCoachAthletes();
 
   if (id === "athlete") {
     loadCoachAthletes();
     updatePBTable();
   }
 
-  if (id === "training") {
-    updateTrainingDropdown();
-  }
+  if (id === "training") updateTrainingDropdown();
 
- if (id === "calculator") {
-    initCalculator();   // ⭐ THIS FIXES THE 5K LOAD ISSUE
+  if (id === "pendingAthletes") loadPendingAthletes();
 }
 
+$("navHome").onclick = () => showPage("home");
+$("navAthlete").onclick = () => showPage("athlete");
+$("navTraining").onclick = () => showPage("training");
+$("navDrills").onclick = () => showPage("drills");
+$("navCalculator").onclick = () => showPage("calculator");
+$("navCoach").onclick = () => showPage("coach");
+$("navStrength").onclick = () => showPage("strength");
+$("navPending").onclick = () => showPage("pendingAthletes");
+
+/* =========================================================
+   PACE CALCULATOR
+========================================================= */
+function setText(id, text) {
+  const el = $(id);
+  if (el) el.innerText = text;
 }
 
-document.getElementById("navHome").onclick = () => showPage("home");
-document.getElementById("navAthlete").onclick = () => showPage("athlete");
-document.getElementById("navTraining").onclick = () => showPage("training");
-document.getElementById("navDrills").onclick = () => showPage("drills");
-
-document.getElementById("navCalculator").onclick = () => showPage("calculator");
-document.getElementById("navCoach").onclick = () => showPage("coach");
-document.getElementById("navStrength").onclick = () => showPage("strength");
-
-
-/* =========================================================
-   MASTER CALCULATOR — ALL EVENTS
-========================================================= */
-function calculatePaces(event, pb) {
-
-  // Validate PB format mm:ss
-  if (!pb || !pb.match(/^\d{1,2}:\d{2}$/)) return;
-
-  // Convert PB → seconds
-  const [mm, ss] = pb.split(":").map(Number);
-  const totalSeconds = (mm * 60) + ss;
-
-  // Time formatting helper
-  const toTime = secs => {
-    const m = Math.floor(secs / 60);
-    const s = Math.round(secs % 60);
-    return `${m}:${s.toString().padStart(2, "0")}`;
-  };
-
-  /* =========================================================
-        5K — ZONES + SPLITS
-  ========================================================== */
-  if (event === "5k") {
-
-    const racePacePerKm = totalSeconds / 5;
-    const tempoPerKm = racePacePerKm + 17;
-
-    const tempo400_low = (tempoPerKm - 2) * 0.4;
-    const tempo400_high = (tempoPerKm + 2) * 0.4;
-
-    const zones = {
-      recovery: {
-        km_low: tempoPerKm + 60,
-        km_high: tempoPerKm + 90,
-        m400_low: (tempoPerKm + 60) * 0.4,
-        m400_high: (tempoPerKm + 90) * 0.4
-      },
-
-      easy: {
-        km_low: tempoPerKm + 30,
-        km_high: tempoPerKm + 60,
-        m400_low: (tempoPerKm + 30) * 0.4,
-        m400_high: (tempoPerKm + 60) * 0.4
-      },
-
-      tempo: {
-        km: tempoPerKm,
-        m400_low: tempo400_low,
-        m400_high: tempo400_high
-      },
-
-      threshold: {
-        km_low: tempoPerKm - 10,
-        km_high: tempoPerKm - 5,
-        m400_low: (tempoPerKm - 10) * 0.4,
-        m400_high: (tempoPerKm - 5) * 0.4
-      },
-
-      vo2: {
-        km_low: tempoPerKm - 35,
-        km_high: tempoPerKm - 25,
-        m400_low: (tempoPerKm - 35) * 0.4,
-        m400_high: (tempoPerKm - 25) * 0.4
-      }
-    };
-
-    // Write zones
-    document.getElementById("z1km").innerText =
-      `${toTime(zones.recovery.km_low)} – ${toTime(zones.recovery.km_high)}`;
-    document.getElementById("z1_400").innerText =
-      `${toTime(zones.recovery.m400_low)} – ${toTime(zones.recovery.m400_high)}`;
-
-    document.getElementById("z2km").innerText =
-      `${toTime(zones.easy.km_low)} – ${toTime(zones.easy.km_high)}`;
-    document.getElementById("z2_400").innerText =
-      `${toTime(zones.easy.m400_low)} – ${toTime(zones.easy.m400_high)}`;
-
-    document.getElementById("z3km").innerText = toTime(zones.tempo.km);
-    document.getElementById("z3_400").innerText =
-      `${toTime(zones.tempo.m400_low)} – ${toTime(zones.tempo.m400_high)}`;
-
-    document.getElementById("z4km").innerText =
-      `${toTime(zones.threshold.km_low)} – ${toTime(zones.threshold.km_high)}`;
-    document.getElementById("z4_400").innerText =
-      `${toTime(zones.threshold.m400_low)} – ${toTime(zones.threshold.m400_high)}`;
-
-    document.getElementById("z5km").innerText =
-      `${toTime(zones.vo2.km_low)} – ${toTime(zones.vo2.km_high)}`;
-    document.getElementById("z5_400").innerText =
-      `${toTime(zones.vo2.m400_low)} – ${toTime(zones.vo2.m400_high)}`;
-
-    // Splits
-    const pacePerMeter = racePacePerKm / 1000;
-    [400, 800, 1000, 2000, 3000, 4000].forEach(dist => {
-      const split = pacePerMeter * dist;
-      const field = document.getElementById(`split_${dist}`);
-      if (field) field.innerText = toTime(split);
-    });
+/* Each table: { idPrefix: { distance: seconds adjustment vs race pace } } */
+const CALCULATORS = {
+  "400m": {
+    meters: 400, dp: 1, labelled: [],
+    tables: {
+      rp400: { 100: 0, 200: 0, 300: 0 },
+      al400: { 30: -0.5, 60: -0.8, 100: -1.0, 150: -1.5 },
+      se400: { 150: -1.0, 200: -1.5, 300: -2.0, 400: -2.5 },
+      lt400: { 100: 1.0, 150: 1.5, 200: 2.0, 300: 3.0 },
+      int400: { 200: 1.0, 300: 1.5, 400: 2.0, 600: 3.0 },
+      vo2400: { 300: 2.0, 400: 3.0, 600: 4.0, 800: 14.0 }
+    }
+  },
+  "800m": {
+    meters: 800, dp: 1, labelled: ["rp800", "se800", "reps800", "int800", "vo2800"],
+    tables: {
+      rp800: { 200: 0, 300: 0, 400: 0, 500: 0, 600: 0 },
+      se800: { 200: -1, 300: -1.5, 400: -2.5, 500: -3.5, 600: -4.5 },
+      reps800: { 100: -2, 150: -2.5, 200: -3, 250: -3.5, 300: -4, 400: -6 },
+      int800: { 200: 2, 300: 3, 400: 4, 500: 5, 600: 7, 800: 10 },
+      vo2800: { 400: 6, 500: 8, 600: 10, 800: 14 }
+    }
+  },
+  "1500m": {
+    meters: 1500, dp: 0, labelled: [],
+    tables: {
+      rp: { 300: 0, 400: 0, 500: 0, 600: 0, 800: 0, 1000: 0, 1200: 0 },
+      se: { 150: 0, 200: 0, 300: -2, 400: -3, 500: 0, 600: 0 },
+      as: { 400: 0, 500: 0, 600: 0, 800: 5, 1000: 8, 1200: 10, 1600: 0 },
+      reps: { 100: -1, 200: -2, 300: -3, 400: -4, 500: -5 },
+      int: { 400: 2, 500: 3, 600: 4, 800: 6, 1000: 8 },
+      vo2: { 400: 0, 500: 0, 600: 0, 800: 0, 1000: 0, 1200: 0 }
+    }
+  },
+  "mile": {
+    meters: 1609, dp: 0, labelled: [],
+    tables: {
+      mile_rp: { 400: 0, 800: 0, 1200: 0 },
+      mile_se: { 200: -1, 300: -2, 400: -3, 600: -4 },
+      mile_as: { 600: 3, 800: 5, 1000: 8, 1200: 10, 1600: 12 },
+      mile_reps: { 100: -1, 200: -2, 300: -3, 400: -4 },
+      mile_int: { 400: 2, 600: 4, 800: 6, 1000: 8 },
+      mile_vo2: { 400: 0, 600: 0, 800: 0, 1000: 0 }
+    }
   }
-/* =========================================================
-      MILE CALCULATOR
-========================================================= */
-
-if (event === "mile") {
-
-  const rp_per_m = totalSeconds / 1609;
-
-  const write = (id, time) => {
-    const el = document.getElementById(id);
-    if (el) el.innerText = toTime(time);
-  };
-
-  write("mile_rp_400", rp_per_m * 400);
-  write("mile_rp_800", rp_per_m * 800);
-  write("mile_rp_1200", rp_per_m * 1200);
-  write("mile_rp_1609", totalSeconds);
-
-  write("mile_se_200", rp_per_m * 200 - 1);
-  write("mile_se_300", rp_per_m * 300 - 2);
-  write("mile_se_400", rp_per_m * 400 - 3);
-  write("mile_se_600", rp_per_m * 600 - 4);
-
-  write("mile_as_600", rp_per_m * 600 + 3);
-  write("mile_as_800", rp_per_m * 800 + 5);
-  write("mile_as_1000", rp_per_m * 1000 + 8);
-  write("mile_as_1200", rp_per_m * 1200 + 10);
-  write("mile_as_1600", rp_per_m * 1600 + 12);
-
-  write("mile_reps_100", rp_per_m * 100 - 1);
-  write("mile_reps_200", rp_per_m * 200 - 2);
-  write("mile_reps_300", rp_per_m * 300 - 3);
-  write("mile_reps_400", rp_per_m * 400 - 4);
-
-  write("mile_int_400", rp_per_m * 400 + 2);
-  write("mile_int_600", rp_per_m * 600 + 4);
-  write("mile_int_800", rp_per_m * 800 + 6);
-  write("mile_int_1000", rp_per_m * 1000 + 8);
-
-  write("mile_vo2_400", rp_per_m * 400);
-  write("mile_vo2_600", rp_per_m * 600);
-  write("mile_vo2_800", rp_per_m * 800);
-  write("mile_vo2_1000", rp_per_m * 1000);
-
-}
-  /* =========================================================
-        1500m CALCULATOR
-  ========================================================== */
-  if (event === "1500m") {
-
-    const rp_per_m = totalSeconds / 1500;
-
-    const rpDistances = [300, 400, 500, 600, 800, 1000, 1200];
-    rpDistances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const field = document.getElementById(`rp_${dist}`);
-      if (field) field.innerText = toTime(rp);
-    });
-
-    const seDistances = [150, 200, 300, 400, 500, 600];
-    const seAdjust = { 300: 2, 400: 3 };
-
-    seDistances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const adj = seAdjust[dist] || 0;
-      const field = document.getElementById(`se_${dist}`);
-      if (field) field.innerText = toTime(rp - adj);
-    });
-
-    const asDistances = [400, 500, 600, 800, 1000, 1200, 1600];
-    const asAdjust = { 800: 5, 1000: 8, 1200: 10 };
-
-    asDistances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const adj = asAdjust[dist] || 0;
-      const field = document.getElementById(`as_${dist}`);
-      if (field) field.innerText = toTime(rp + adj);
-    });
-
-    const repsDistances = [100, 200, 300, 400, 500];
-    const repsAdjust = { 100: 1, 200: 2, 300: 3, 400: 4, 500: 5 };
-
-    repsDistances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const adj = repsAdjust[dist] || 0;
-      const field = document.getElementById(`reps_${dist}`);
-      if (field) field.innerText = toTime(rp - adj);
-    });
-
-    const intDistances = [400, 500, 600, 800, 1000];
-    const intAdjust = { 400: 2, 500: 3, 600: 4, 800: 6, 1000: 8 };
-
-    intDistances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const adj = intAdjust[dist] || 0;
-      const field = document.getElementById(`int_${dist}`);
-      if (field) field.innerText = toTime(rp + adj);
-    });
-
-    const vo2Distances = [400, 500, 600, 800, 1000, 1200];
-    vo2Distances.forEach(dist => {
-      const rp = rp_per_m * dist;
-      const field = document.getElementById(`vo2_${dist}`);
-      if (field) field.innerText = toTime(rp);
-    });
-  }
-
-  /* =========================================================
-        800m CALCULATOR
-  ========================================================== */
-  if (event === "800m") {
-
-    const rp_per_m = totalSeconds / 800;
-
-    const distances = [200, 300, 400, 500, 600];
-
-    const seAdjust = { 200: 1, 300: 1.5, 400: 2.5, 500: 3.5, 600: 4.5 };
-    const repAdjust = { 100: 2, 150: 2.5, 200: 3, 250: 3.5, 300: 4, 400: 6 };
-    const intervalAdjust = { 200: 2, 300: 3, 400: 4, 500: 5, 600: 7, 800: 10 };
-    const vo2Adjust = { 400: 6, 500: 8, 600: 10, 800: 14 };
-
-    distances.forEach(dist => {
-      const rp = rp_per_m * dist;
-
-      const rpField = document.getElementById(`rp800_${dist}`);
-      if (rpField) rpField.innerText = `${dist}m: ${toTime(rp)}`;
-
-      const seField = document.getElementById(`se800_${dist}`);
-      if (seField && seAdjust[dist]) seField.innerText = `${dist}m: ${toTime(rp - seAdjust[dist])}`;
-
-      const repField = document.getElementById(`reps800_${dist}`);
-      if (repField && repAdjust[dist]) repField.innerText = `${dist}m: ${toTime(rp - repAdjust[dist])}`;
-
-      const intField = document.getElementById(`int800_${dist}`);
-      if (intField && intervalAdjust[dist]) intField.innerText = `${dist}m: ${toTime(rp + intervalAdjust[dist])}`;
-
-      const vo2Field = document.getElementById(`vo2800_${dist}`);
-      if (vo2Field && vo2Adjust[dist]) vo2Field.innerText = `${dist}m: ${toTime(rp + vo2Adjust[dist])}`;
-    });
-
-    [100, 150, 250].forEach(dist => {
-      const rp = rp_per_m * dist;
-      const field = document.getElementById(`reps800_${dist}`);
-      if (field) field.innerText = `${dist}m: ${toTime(rp - repAdjust[dist])}`;
-    });
-
-    const int200 = document.getElementById("int800_200");
-    if (int200) int200.innerText = `200m: ${toTime(rp_per_m * 200 + intervalAdjust[200])}`;
-
-    const int800 = document.getElementById("int800_800");
-    if (int800) int800.innerText = `800m: ${toTime(rp_per_m * 800 + intervalAdjust[800])}`;
-
-    const vo2800 = document.getElementById("vo2800_800");
-    if (vo2800) vo2800.innerText = `800m: ${toTime(rp_per_m * 800 + vo2Adjust[800])}`;
-  }
-
-  /* =========================================================
-        400m CALCULATOR
-  ========================================================== */
-  if (event === "400m") {
-
-    const rp_per_m = totalSeconds / 400;
-
-    const split = (dist, adj = 0) => toTime(rp_per_m * dist + adj);
-
-    document.getElementById("rp400_100").innerText = split(100);
-    document.getElementById("rp400_200").innerText = split(200);
-    document.getElementById("rp400_300").innerText = split(300);
-
-    document.getElementById("al400_30").innerText  = split(30,  -0.5);
-    document.getElementById("al400_60").innerText  = split(60,  -0.8);
-    document.getElementById("al400_100").innerText = split(100, -1.0);
-    document.getElementById("al400_150").innerText = split(150, -1.5);
-
-    document.getElementById("se400_150").innerText = split(150, -1.0);
-    document.getElementById("se400_200").innerText = split(200, -1.5);
-    document.getElementById("se400_300").innerText = split(300, -2.0);
-    document.getElementById("se400_400").innerText = split(400, -2.5);
-
-    document.getElementById("lt400_100").innerText = split(100, +1.0);
-    document.getElementById("lt400_150").innerText = split(150, +1.5);
-    document.getElementById("lt400_200").innerText = split(200, +2.0);
-    document.getElementById("lt400_300").innerText = split(300, +3.0);
-
-    document.getElementById("int400_200").innerText = split(200, +1.0);
-    document.getElementById("int400_300").innerText = split(300, +1.5);
-    document.getElementById("int400_400").innerText = split(400, +2.0);
-    document.getElementById("int400_600").innerText = split(600, +3.0);
-
-    document.getElementById("vo2400_300").innerText = split(300, +2.0);
-    document.getElementById("vo2400_400").innerText = split(400, +3.0);
-    document.getElementById("vo2400_600").innerText = split(600, +4.0);
-    document.getElementById("vo2400_800").innerText = split(800, +14.0);
-  }
-
-} // END calculatePaces()
-
-
-/* =========================================================
-   BUTTON HANDLER — CALL THE MASTER FUNCTION
-========================================================= */
-document.getElementById("calcButton").onclick = () => {
-  const event = document.getElementById("calcEvent").value;
-  const pb = document.getElementById("calcPB").value;
- calculatePaces();
-(event, pb);
 };
 
 
+/* Sprint calculators: time = perMetre * distance * factor + adjustment.
+   PB is entered in seconds (e.g. 12.5). These factors are estimates —
+   adjust them here to suit your athletes. */
+CALCULATORS["100m"] = {
+  meters: 100, plain: true,
+  factors: { acc100: 1.15, mv100: 0.9, se100: 1.03 },
+  tables: {
+    rp100: { 30: 0, 60: 0, 80: 0, 100: 0 },
+    acc100: { 20: 0, 30: 0, 40: 0, 60: 0 },
+    mv100: { 20: 0, 30: 0 },
+    se100: { 120: 0, 150: 0, 200: 0 }
+  },
+  labelled: []
+};
+CALCULATORS["200m"] = {
+  meters: 200, plain: true,
+  factors: { acc200: 1.12, se200: 1.03, lt200: 1.08 },
+  tables: {
+    rp200: { 50: 0, 100: 0, 150: 0, 200: 0 },
+    acc200: { 30: 0, 60: 0, 100: 0 },
+    se200: { 250: 0, 300: 0, 350: 0 },
+    lt200: { 300: 0, 350: 0, 400: 0 }
+  },
+  labelled: []
+};
 
-/* =========================================================
-   COLLAPSIBLE CARD TOGGLE
-========================================================= */
-
-function toggleCard(header) {
-  const content = header.nextElementSibling;
-  header.classList.toggle("open");
-  content.classList.toggle("open");
+/* Distance running: pace zones as seconds per km relative to race pace
+   ([fast, slow]; a single value uses the same number twice). */
+function zonesFromTempo(t) {
+  return {
+    rp: [0, 0],
+    recovery: [t + 60, t + 90],
+    easy: [t + 30, t + 60],
+    tempo: [t, t],
+    threshold: [t - 10, t - 5],
+    vo2: [t - 35, t - 25]
+  };
 }
 
+const ENDURANCE = {
+  "3000m": { km: 3, prefix: "z3000", zones: zonesFromTempo(25), splits: [400, 800, 1000, 2000] },
+  "10k": { km: 10, prefix: "z10k", zones: zonesFromTempo(15), splits: [1000, 2000, 3000, 5000, 8000] },
+  "half": {
+    km: 21.0975, prefix: "zhalf", hms: true,
+    zones: {
+      rp: [0, 0], recovery: [60, 90], easy: [35, 60], steady: [15, 25],
+      tempo: [3, 8], threshold: [-10, -4]
+    },
+    splits: [5000, 10000, 15000, 20000]
+  },
+  "marathon": {
+    km: 42.195, prefix: "zmar", hms: true,
+    zones: {
+      mp: [0, 0], recovery: [65, 95], easy: [40, 65], steady: [12, 22],
+      threshold: [-22, -12]
+    },
+    splits: [5000, 10000, 21098, 30000, 35000, 40000]
+  }
+};
 
-/* =========================================================
-   SHOW ONLY SELECTED PACE TYPE
-========================================================= */
+function calculateEndurance(cfg, totalSeconds) {
+  const racePerKm = totalSeconds / cfg.km;
+  const range = (v, mult) => {
+    const lo = toTime((racePerKm + v[0]) * mult);
+    const hi = toTime((racePerKm + v[1]) * mult);
+    return v[0] === v[1] ? lo : `${lo} – ${hi}`;
+  };
 
-function filterPaceType() {
-  const selected = document.getElementById("paceType").value;
-
-  // Hide all blocks
-  document.querySelectorAll(".zone-block").forEach(z => {
-    z.style.display = "none";
+  Object.keys(cfg.zones).forEach(zone => {
+    setText(`${cfg.prefix}_${zone}_km`, range(cfg.zones[zone], 1));
+    setText(`${cfg.prefix}_${zone}_400`, range(cfg.zones[zone], 0.4));
   });
 
-  // Show only blocks matching selected pace
-  if (selected) {
-    document.querySelectorAll(`.zone-block[data-pace="${selected}"]`)
-      .forEach(z => {
-        z.style.display = "block";
-      });
-  }
+  cfg.splits.forEach(dist => {
+    setText(`${cfg.prefix}_split_${dist}`, toTime((racePerKm / 1000) * dist));
+  });
 }
 
-document.getElementById("paceType").addEventListener("change", filterPaceType);
+/* returns true when something was calculated */
+function calculatePaces(event, pb) {
+  let totalSeconds = timeToSeconds(pb, event);
 
+  // Half / marathon: "1:35" means 1h 35m, "1:35:00" means 1h 35m 00s
+  if ((event === "half" || event === "marathon") && /^\d+:\d{1,2}$/.test(String(pb).trim())) {
+    totalSeconds *= 60;
+  }
 
+  if (!totalSeconds) {
+    alert("Please enter a valid PB, e.g. 17:50, 55.4 (sprints) or 1:35:00 (half / marathon).");
+    return false;
+  }
+
+  /* 5K — zones + splits */
+  if (event === "5k") {
+    const racePacePerKm = totalSeconds / 5;
+    const tempoPerKm = racePacePerKm + 17;
+    const perK = (lo, hi) => `${toTime(lo)} – ${toTime(hi)}`;
+    const per400 = (lo, hi) => `${toTime(lo * 0.4)} – ${toTime(hi * 0.4)}`;
+
+    setText("rp5k_km", toTime(racePacePerKm));
+    setText("rp5k_400", toTime(racePacePerKm * 0.4));
+
+    const zones = [
+      ["z1", tempoPerKm + 60, tempoPerKm + 90],   // recovery
+      ["z2", tempoPerKm + 30, tempoPerKm + 60],   // easy
+      ["z4", tempoPerKm - 10, tempoPerKm - 5],    // threshold
+      ["z5", tempoPerKm - 35, tempoPerKm - 25]    // VO2
+    ];
+    zones.forEach(([id, lo, hi]) => {
+      setText(`${id}km`, perK(lo, hi));
+      setText(`${id}_400`, per400(lo, hi));
+    });
+
+    setText("z3km", toTime(tempoPerKm));
+    setText("z3_400", per400(tempoPerKm - 2, tempoPerKm + 2));
+
+    [400, 800, 1000, 2000, 3000, 4000].forEach(dist => {
+      setText(`split_${dist}`, toTime((racePacePerKm / 1000) * dist));
+    });
+
+    return true;
+  }
+
+  if (ENDURANCE[event]) {
+    calculateEndurance(ENDURANCE[event], totalSeconds);
+    return true;
+  }
+
+  const calc = CALCULATORS[event];
+  if (!calc) {
+    alert("There is no pace calculator for this event yet.");
+    return false;
+  }
+
+  const perM = totalSeconds / calc.meters;
+
+  Object.keys(calc.tables).forEach(prefix => {
+    const labelled = calc.labelled.includes(prefix);
+    Object.keys(calc.tables[prefix]).forEach(dist => {
+      const secs = perM * Number(dist) * ((calc.factors && calc.factors[prefix]) || 1) + calc.tables[prefix][dist];
+      const time = calc.plain ? formatRaceTime(secs) : toTime(secs, calc.dp);
+      setText(`${prefix}_${dist}`, labelled ? `${dist}m: ${time}` : time);
+    });
+  });
+
+  if (event === "mile") setText("mile_rp_1609", toTime(totalSeconds));
+
+  return true;
+}
 
 /* =========================================================
-   PACE TYPE DROPDOWN (EVENT-SPECIFIC OPTIONS)
+   PACE TYPE DROPDOWN + ZONE VISIBILITY
 ========================================================= */
-
 const paceOptions = {
-
   "100m": [
     { value: "rp", label: "Race Pace" },
     { value: "acc", label: "Acceleration" },
     { value: "mv", label: "Maximum Velocity" },
     { value: "se", label: "Speed Endurance" }
   ],
-
   "200m": [
     { value: "rp", label: "Race Pace" },
     { value: "acc", label: "Acceleration" },
     { value: "se", label: "Speed Endurance" },
     { value: "lt", label: "Lactate Tolerance" }
   ],
-
   "400m": [
     { value: "rp", label: "Race Pace" },
     { value: "alactic", label: "Short Speed Alactic" },
     { value: "se", label: "Speed Endurance" },
+    { value: "lt", label: "Lactic Tolerance" },
+    { value: "intervals", label: "Intervals" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "800m": [
     { value: "rp", label: "Race Pace" },
     { value: "se", label: "Speed Endurance" },
@@ -2182,7 +1522,6 @@ const paceOptions = {
     { value: "int", label: "Intervals" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "1500m": [
     { value: "rp", label: "Race Pace" },
     { value: "se", label: "Speed Endurance" },
@@ -2191,7 +1530,6 @@ const paceOptions = {
     { value: "int", label: "Intervals" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "mile": [
     { value: "rp", label: "Race Pace" },
     { value: "se", label: "Speed Endurance" },
@@ -2200,15 +1538,14 @@ const paceOptions = {
     { value: "int", label: "Intervals" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "3000m": [
+    { value: "rp", label: "Race Pace" },
     { value: "recovery", label: "Recovery" },
     { value: "easy", label: "Easy" },
     { value: "tempo", label: "Tempo" },
     { value: "threshold", label: "Threshold" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "5k": [
     { value: "rp", label: "Race Pace" },
     { value: "recovery", label: "Recovery" },
@@ -2217,23 +1554,22 @@ const paceOptions = {
     { value: "threshold", label: "Threshold" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "10k": [
+    { value: "rp", label: "Race Pace" },
     { value: "recovery", label: "Recovery" },
     { value: "easy", label: "Easy" },
     { value: "tempo", label: "Tempo" },
     { value: "threshold", label: "Threshold" },
     { value: "vo2", label: "VO₂ Max" }
   ],
-
   "half": [
+    { value: "rp", label: "Race Pace" },
     { value: "recovery", label: "Recovery" },
     { value: "easy", label: "Easy" },
     { value: "steady", label: "Steady" },
     { value: "tempo", label: "Tempo" },
     { value: "threshold", label: "Threshold" }
   ],
-
   "marathon": [
     { value: "recovery", label: "Recovery" },
     { value: "easy", label: "Easy" },
@@ -2242,513 +1578,252 @@ const paceOptions = {
     { value: "threshold", label: "Threshold" }
   ]
 };
-/* =========================================================
-   UPDATE DROPDOWN WHEN EVENT CHANGES
-========================================================= */
 
-function updatePaceDropdown() {
-
-  const event =
-    document.getElementById("calcEvent").value;
-
-  const paceSelect =
-    document.getElementById("paceType");
-
-  paceSelect.innerHTML =
-    '<option value="">Select pace type…</option>';
-
-  if (!paceOptions[event]) return;
-
-  paceOptions[event].forEach(option => {
-
-    const opt =
-      document.createElement("option");
-
-    opt.value =
-      option.value;
-
-    opt.textContent =
-      option.label;
-
-    paceSelect.appendChild(opt);
-
-  });
-
-}
-  
-
-
-/* =========================================================
-   PAGE LOAD INITIALIZER — FIXES EMPTY PACE DROPDOWN
-========================================================= */
-
-window.addEventListener("DOMContentLoaded", () => {
-
-  // Force everything to load as if event changed once
-  updatePaceDropdown();
-  filterPaceType();
-  updateDescription();
-  showCorrectZones(document.getElementById("calcEvent").value);
-});
-
-
-
-
-/* =========================================================
-   FORCE 5K TO SHOW RACE PACE (EVENT CHANGE ONLY)
-========================================================= */
-document.getElementById("calcEvent").addEventListener("change", () => {
-
-  // Update dropdown options for the selected event
-  updatePaceDropdown();
-
-  // Hide/show correct pace-type blocks
-  filterPaceType();
-
-  // Update description box
-  updateDescription();
-});
-
-
-
-
-
-
-
-
-/* =========================================================
-   SHOW CORRECT EVENT ZONES (5K / 1500 / 800 / 400)
-========================================================= */
-
-/* =========================================================
-   SHOW CORRECT EVENT ZONES
-========================================================= */
-
-function showCorrectZones(event) {
-
-  // Hide all event containers
-
-  const containers = [
-
-    "zones-100",
-    "zones-200",
-    "zones-400",
-    "zones-800",
-    "zones-1500",
-    "zones-mile",
-    "zones-3000",
-    "zones-5k",
-    "zones-10k",
-    "zones-half",
-    "zones-marathon"
-
-  ];
-
-  containers.forEach(id => {
-
-    const el = document.getElementById(id);
-
-    if (el) {
-      el.style.display = "none";
-    }
-
-  });
-
-  /* =========================================================
-     SPLITS CARDS
-  ========================================================= */
-
-  const splits5k =
-    document.getElementById("splits-5k");
-
-  if (splits5k) {
-
-    const card =
-      splits5k.closest(".card");
-
-    card.style.display =
-      event === "5k"
-        ? "block"
-        : "none";
-
-  }
-
-  /* =========================================================
-     EVENT → CONTAINER MAP
-  ========================================================= */
-
-  const eventMap = {
-
-    "100m": "zones-100",
-
-    "200m": "zones-200",
-
-    "400m": "zones-400",
-
-    "800m": "zones-800",
-
-    "1500m": "zones-1500",
-
-    "mile": "zones-mile",
-
-    "3000m": "zones-3000",
-
-    "5k": "zones-5k",
-
-    "10k": "zones-10k",
-
-    "half": "zones-half",
-
-    "marathon": "zones-marathon"
-
-  };
-
-  const containerId =
-    eventMap[event];
-
-  if (!containerId) return;
-
-  const container =
-    document.getElementById(containerId);
-
-  if (container) {
-    container.style.display =
-      "block";
-  }
-
-}
-/* =========================================================
-   DYNAMIC ZONE DESCRIPTIONS
-========================================================= */
+const ZONE_CONTAINERS = {
+  "100m": "zones-100",
+  "200m": "zones-200",
+  "400m": "zones-400",
+  "800m": "zones-800",
+  "1500m": "zones-1500",
+  "mile": "zones-mile",
+  "3000m": "zones-3000",
+  "5k": "zones-5k",
+  "10k": "zones-10k",
+  "half": "zones-half",
+  "marathon": "zones-marathon"
+};
 
 const paceDescriptions = {
+  "100m": {
+    rp: "Average pace over the first 30–100m of your 100m. Times are cumulative from the gun.",
+    acc: "Drive phase from the blocks or a standing start. Projection first, then gradually rising to upright running. Full recovery between reps.",
+    mv: "Flying runs at maximum velocity after a build-up of 20–30m. Tall, relaxed and fast. Full recovery.",
+    se: "Fast running beyond race distance (120–200m) to hold form and speed as fatigue builds."
+  },
+  "200m": {
+    rp: "Cumulative split times at race pace through the bend and home straight.",
+    acc: "Fast starts and bend running from 30–100m. Controlled, powerful and relaxed.",
+    se: "Reps of 250–350m slightly slower than race pace per metre. Builds the ability to hold speed late in the race.",
+    lt: "Longer, hard reps (300–400m) that build lactate tolerance. Long recoveries and maintain form."
+  },
+  "3000m": {
+    rp: "Your goal 3000m pace held evenly. Splits are cumulative from the gun.",
+    recovery: "Very easy running that promotes blood flow and recovery.",
+    easy: "Comfortable aerobic running that builds endurance.",
+    tempo: "Comfortably hard, controlled effort that improves your ability to sustain a faster pace.",
+    threshold: "Hard aerobic running near lactate threshold.",
+    vo2: "Fast intervals at around 3000m race pace or quicker, at your aerobic ceiling."
+  },
+  "10k": {
+    rp: "Your goal 10K pace held evenly. Splits are cumulative from the gun.",
+    recovery: "Very easy running that promotes blood flow and recovery.",
+    easy: "Comfortable aerobic running that builds endurance.",
+    tempo: "Comfortably hard, controlled effort held for 20–40 minutes.",
+    threshold: "Hard aerobic running near lactate threshold, around 10K effort or slightly slower.",
+    vo2: "Fast intervals faster than 10K pace at your aerobic ceiling."
+  },
+  "half": {
+    rp: "Your goal half marathon pace held evenly. Splits are cumulative clock times.",
+    recovery: "Very easy running that promotes blood flow and recovery.",
+    easy: "Comfortable aerobic running that builds endurance.",
+    steady: "Moderate aerobic running between easy and tempo — controlled but purposeful.",
+    tempo: "Comfortably hard, sustained running close to half marathon pace.",
+    threshold: "Hard aerobic running a little faster than half marathon pace."
+  },
+  "marathon": {
+    mp: "Your goal marathon pace held evenly. Splits are cumulative clock times.",
+    recovery: "Very easy running that promotes blood flow and recovery.",
+    easy: "Comfortable aerobic running that builds endurance.",
+    steady: "Moderate aerobic running just quicker than easy; the base of long runs.",
+    threshold: "Hard aerobic running faster than marathon pace; used in shorter blocks."
+  },
   "5k": {
+    rp: "Your goal 5K pace, held evenly from the first kilometre to the last.",
     recovery: "Very easy running that promotes blood flow and helps you bounce back. Typically continuous running for 10–40 minutes at a relaxed, gentle effort.",
     easy: "Comfortable aerobic running that builds endurance. Usually steady continuous runs for 20–60 minutes, smooth and conversational.",
-    tempo: "Comfortably hard,controlled effort that inproves your ability to sustain a faster pace for longer.",
-    threshold: "Hard aerobic running near lactate threshold. Typically 10sec faster per k than tempo pace Inproves lactic tolerance.",
-    vo2: "Fast intervals at your aerobic ceiling — breathing hard, pushing limits. ."
+    tempo: "Comfortably hard, controlled effort that improves your ability to sustain a faster pace for longer.",
+    threshold: "Hard aerobic running near lactate threshold. Typically 10 sec faster per km than tempo pace. Improves lactic tolerance.",
+    vo2: "Fast intervals at your aerobic ceiling — breathing hard, pushing limits."
   },
-"mile": {
-
-  rp: "Race pace rhythm for the Mile. Controlled opening lap, settle into pace through the middle section and gradually build towards the final 400m.",
-
-  se: "Speed Endurance develops the ability to maintain mile pace under fatigue. Faster than race pace but repeatable. Typical repetitions range from 200m–600m.",
-
-  as: "Aerobic Support develops strength and endurance around race pace. Typical repetitions range from 600m–1600m with controlled recoveries.",
-
-  reps: "Short, fast repetitions focused on speed, efficiency and running mechanics. Typical repetitions range from 100m–400m with generous recovery.",
-
-  int: "Intervals improve aerobic capacity and ability to sustain a high pace. Typical repetitions range from 400m–1000m.",
-
-  vo2: "VO₂ Max training at maximum aerobic intensity. Hard but controlled running designed to improve oxygen uptake and race performance."
-
-},
-
-  /* =========================================================
-        UPDATED 1500m DESCRIPTIONS — MATCH NEW SPLITS
-  ========================================================= */
+  "mile": {
+    rp: "Race pace rhythm for the Mile. Controlled opening lap, settle into pace through the middle section and gradually build towards the final 400m.",
+    se: "Speed Endurance develops the ability to maintain mile pace under fatigue. Faster than race pace but repeatable. Typical repetitions range from 200m–600m.",
+    as: "Aerobic Support develops strength and endurance around race pace. Typical repetitions range from 600m–1600m with controlled recoveries.",
+    reps: "Short, fast repetitions focused on speed, efficiency and running mechanics. Typical repetitions range from 100m–400m with generous recovery.",
+    int: "Intervals improve aerobic capacity and ability to sustain a high pace. Typical repetitions range from 400m–1000m.",
+    vo2: "VO₂ Max training at maximum aerobic intensity. Hard but controlled running designed to improve oxygen uptake and race performance."
+  },
   "1500m": {
     rp: "Race‑pace rhythm for 1500m. Smooth early, controlled through the middle, and lifting over the final 300m.",
-
     se: "Speed Endurance develops the ability to hold form under rising fatigue. Faster than race pace but repeatable.",
-
     as: "Aerobic Support builds strength for the middle laps and supports late‑race rhythm. Controlled, smooth running.",
-
     reps: "Short, fast repetitions for speed and mechanics. Relaxed but quick, full posture and stride control.",
-
     int: "Intervals provide controlled aerobic support slightly slower than RP. Helps maintain rhythm and efficiency.",
-
     vo2: "VO₂ Max work at your aerobic ceiling. Hard but sustainable rhythm."
   },
-
   "800m": {
-    rp: "Your true 800m race rhythm — start fast and controlled, settle into rhythm, maintain pace through 400-600m, adjust position accordingly at 600m,ready to attack final 120m.",
+    rp: "Your true 800m race rhythm — start fast and controlled, settle into rhythm, maintain pace through 400–600m, adjust position accordingly at 600m, ready to attack the final 120m.",
     se: "Faster than race pace with short recovery. Extends your ability to stay fast under rising lactate.",
     reps: "Short, fast reps with full recovery. Pure speed development — relaxed mechanics, long stride, sharp acceleration.",
     int: "Controlled aerobic reps slower than RP. Builds second‑lap strength with smoother rhythm and better oxygen delivery.",
     vo2: "VO₂ Max work boosts your top‑end aerobic engine. Fast enough to push oxygen uptake, but controlled so you can finish the whole session strong."
   },
-
   "400m": {
     rp: "A controlled sprint: smooth first 50–60m, fast relaxed running to 200m, hold rhythm through the third 100m, finish with posture and arm drive as fatigue rises. Reps: 100–300m, Recovery: 1:5+.",
     alactic: "Pure speed and acceleration — sharp, snappy, and relaxed. Focus on tall posture and crisp mechanics without fatigue.",
     se: "Fast running under rising fatigue. Teaches you to hold form and rhythm when the legs tighten.",
-    lactic: "High‑intensity running that builds the ability to handle heavy lactate. Maintain posture and arm drive as the burn increases.",
-    int: "Smooth, fast aerobic support work. Controlled rhythm running that strengthens late‑race pace.",
+    lt: "High‑intensity running that builds the ability to handle heavy lactate. Maintain posture and arm drive as the burn increases.",
+    intervals: "Smooth, fast aerobic support work. Controlled rhythm running that strengthens late‑race pace.",
     vo2: "Fast, sustained running at your aerobic ceiling. Helps sprinters stay strong and efficient under fatigue."
   }
 };
 
-/* =========================================================
-   DESCRIPTION UPDATER
-========================================================= */
+function updatePaceDropdown() {
+  const event = $("calcEvent").value;
+  const paceSelect = $("paceType");
 
-function updateDescription() {
+  paceSelect.innerHTML = '<option value="">Select pace type…</option>';
 
-  const event =
-    document.getElementById("calcEvent").value;
-
-  const pace =
-    document.getElementById("paceType").value;
-
-  const box =
-    document.getElementById("paceDescription");
-
-  // Safety checks
-
-  if (
-    !event ||
-    !pace ||
-    !paceDescriptions[event] ||
-    !paceDescriptions[event][pace]
-  ) {
-
-    box.style.display = "none";
-    box.innerText = "";
-
-    return;
-
-  }
-
-  box.innerText =
-    paceDescriptions[event][pace];
-
-  box.style.display = "block";
-
-}
-
-document
-  .getElementById("paceType")
-  .addEventListener("change", updateDescription);
-
-document
-  .getElementById("calcEvent")
-  .addEventListener("change", updateDescription);
-/* =========================================================
-   SHOW ONLY RP ON CALCULATE
-========================================================= */
-
-function showRacePaceOnly() {
-  document.querySelectorAll(".zone-block").forEach(z => {
-    if (z.dataset.pace === "rp") {
-      z.style.display = "block";
-    } else {
-      z.style.display = "none";
-    }
+  (paceOptions[event] || []).forEach(option => {
+    const opt = document.createElement("option");
+    opt.value = option.value;
+    opt.textContent = option.label;
+    paceSelect.appendChild(opt);
   });
 }
 
-/* =========================================================
-   SHOW ONLY SELECTED PACE TYPE
-========================================================= */
+function defaultPaceType() {
+  const paceSelect = $("paceType");
+  if (!paceSelect.value && paceSelect.options.length > 1) paceSelect.selectedIndex = 1;
+}
+
+function openCard(card) {
+  if (!card) return;
+  card.style.display = "block";
+  const header = card.querySelector(".card-header");
+  const content = card.querySelector(".card-content");
+  if (header) header.classList.add("open");
+  if (content) content.classList.add("open");
+}
+
+function showCorrectZones(event) {
+  Object.values(ZONE_CONTAINERS).forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.style.display = "none";
+    const card = el.closest(".card");
+    if (card) card.style.display = "none";
+  });
+
+  const splitsCard = $("splits-5k") ? $("splits-5k").closest(".card") : null;
+  if (splitsCard) splitsCard.style.display = "none";
+
+  const container = $(ZONE_CONTAINERS[event]);
+  if (!container) return;
+
+  container.style.display = "block";
+  openCard(container.closest(".card"));
+
+  if (event === "5k") openCard(splitsCard);
+}
 
 function filterPaceType() {
+  const selected = $("paceType").value;
+  const event = $("calcEvent").value;
 
-  const selected =
-    document.getElementById("paceType").value;
+  const ids = event === "5k"
+    ? ["zones-5k", "splits-5k"]
+    : [ZONE_CONTAINERS[event]].filter(Boolean);
 
-  const event =
-    document.getElementById("calcEvent").value;
-
-  const containers = {
-
-    "100m": ["zones-100"],
-
-    "200m": ["zones-200"],
-
-    "400m": ["zones-400"],
-
-    "800m": ["zones-800"],
-
-    "1500m": ["zones-1500"],
-
-    "mile": ["zones-mile"],
-
-    "3000m": ["zones-3000"],
-
-    "5k": ["zones-5k", "splits-5k"],
-
-    "10k": ["zones-10k"],
-
-    "half": ["zones-half"],
-
-    "marathon": ["zones-marathon"]
-
-  };
-
-  const activeContainers =
-    containers[event];
-
-  if (!activeContainers) return;
-
-  // Hide everything first
-
-  activeContainers.forEach(id => {
-
-    document
-      .querySelectorAll(`#${id} .zone-block`)
-      .forEach(z => {
-
-        z.style.display = "none";
-
-      });
-
+  ids.forEach(id => {
+    document.querySelectorAll(`#${id} .zone-block`).forEach(z => {
+      z.style.display = selected && z.dataset.pace === selected ? "block" : "none";
+    });
   });
-
-  // Show selected pace type
-
-  if (selected) {
-
-    activeContainers.forEach(id => {
-
-      document
-        .querySelectorAll(
-          `#${id} .zone-block[data-pace="${selected}"]`
-        )
-        .forEach(z => {
-
-          z.style.display = "block";
-
-        });
-
-    });
-
-  }
-
 }
 
+function updateDescription() {
+  const event = $("calcEvent").value;
+  const pace = $("paceType").value;
+  const box = $("paceDescription");
 
-/* =========================================================
-   CALCULATE BUTTON — FINAL VERSION
-========================================================= */
-document.getElementById("calcButton").addEventListener("click", () => {
+  const text = paceDescriptions[event] && paceDescriptions[event][pace];
 
-  const event = document.getElementById("calcEvent").value;
-  const pb = document.getElementById("calcPB").value.trim();
-
-  // 1️⃣ Run calculations
-  calculatePaces(event, pb);
-
-  // 2️⃣ Update 1500m labels
-  if (event === "1500m") updatePaceLabels1500();
-
-  // 3️⃣ Show correct zone card
-  showCorrectZones(event);
-
-  // 4️⃣ Force RP for 5K (if you still want this)
-  if (event === "5k") {
-    document.getElementById("paceType").value = "rp";
+  if (!text) {
+    box.style.display = "none";
+    box.innerText = "";
+    return;
   }
 
-  // 5️⃣ Filter pace-type blocks
-  filterPaceType();
+  box.innerText = text;
+  box.style.display = "block";
+}
 
-  // 6️⃣ Update description
-  updateDescription();
-});
+function toggleCard(header) {
+  const content = header.nextElementSibling;
+  header.classList.toggle("open");
+  content.classList.toggle("open");
+}
 
-
-/* =========================================================
-   EVENT CHANGE — UPDATE DROPDOWN
-========================================================= */
-document.getElementById("calcEvent").addEventListener("change", () => {
-  updatePaceDropdown();   // rebuild options for new event
-  filterPaceType();       // refresh visible blocks
-});
-
-
-
-
-/* =========================================================
-   FINAL EVENT LISTENER — PLACE AT BOTTOM OF FILE
-========================================================= */
-
-document.getElementById("calcEvent").addEventListener("change", () => {
-  const event = document.getElementById("calcEvent").value;
-
-  // Force RP as default for 5k
-  if (event === "5k") {
-    document.getElementById("paceType").value = "rp";
-  }
-
+$("calcEvent").addEventListener("change", () => {
   updatePaceDropdown();
+  defaultPaceType();
   filterPaceType();
   updateDescription();
-  showCorrectZones(event);
+  showCorrectZones($("calcEvent").value);
 });
 
-
-/* =========================================================
-   PAGE LOAD INITIALIZER — FIXES EMPTY 5K DROPDOWN
-========================================================= */
-
-window.onload = () => {
-  const eventSelect = document.getElementById("calcEvent");
-  const paceSelect  = document.getElementById("paceType");
-
-  // Default for 5k
-  if (eventSelect.value === "5k") {
-    paceSelect.value = "rp";
-  }
-
-  updatePaceDropdown();
+$("paceType").addEventListener("change", () => {
   filterPaceType();
   updateDescription();
-  showCorrectZones(eventSelect.value);
-};
+});
+
+$("calcButton").addEventListener("click", () => {
+  const event = $("calcEvent").value;
+  const pb = $("calcPB").value.trim();
+
+  if (!calculatePaces(event, pb)) return;
+
+  showCorrectZones(event);
+  defaultPaceType();
+  filterPaceType();
+  updateDescription();
+});
 
 /* =========================================================
-   INITIAL LOAD
+   INIT
 ========================================================= */
+function init() {
+  const user = getCurrentUser();
 
-document.addEventListener("DOMContentLoaded", () => {
+  // hide coach-only features from non-coaches
+  if (user.role !== "coach") {
+    ["navCoach", "navPending", "coach"].forEach(id => {
+      const el = $(id);
+      if (el) el.style.display = "none";
+    });
+  }
+
+  const welcome = $("welcomeUser");
+  if (welcome && user.name) welcome.innerText = "Welcome, " + user.name;
+
   loadData();
-  updateTrainingDropdown();
-  updatePBTable();
+  populateYearSelector();
+  $("monthSelect").value = String(new Date().getMonth());
 
-  // showPage("home") loads the Firestore athlete list itself.
-  showPage("home");
-});
-
-/* =========================================================
-   CALCULATOR INIT
-========================================================= */
-
-if (document.getElementById("calcButton")) {
-
-  document
-    .getElementById("calcButton")
-    .addEventListener("click", () => {
-
-      const event =
-        document.getElementById("calcEvent").value;
-
-      const pb =
-        document.getElementById("calcPB").value.trim();
-
-      calculatePaces(event, pb);
-
-    });
-
-}
-/* =========================================================
-   RUN CALCULATOR INIT WHEN CALCULATOR PAGE IS SHOWN
-========================================================= */
-
-function initCalculator() {
-  const eventSelect = document.getElementById("calcEvent");
-  const paceSelect  = document.getElementById("paceType");
-
-  if (!eventSelect || !paceSelect) return; // calculator not visible yet
-
-  // Default for 5k
-  if (eventSelect.value === "5k") {
-    paceSelect.value = "rp";
-  }
-
+  // calculator defaults
   updatePaceDropdown();
+  defaultPaceType();
   filterPaceType();
   updateDescription();
-  showCorrectZones(eventSelect.value);
+  showCorrectZones($("calcEvent").value);
+
+  updateHomePage();
+  showPage("home");
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
 }

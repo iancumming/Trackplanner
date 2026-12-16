@@ -1,12 +1,13 @@
-<script>
-  if (localStorage.getItem("loggedIn") !== "yes") {
-    window.location.href = "login.html";
-  }
-</script>
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    if (localStorage.getItem("loggedIn") !== "yes") {
+      window.location.href = "login.html";
+    }
+  </script>
   <title>TrackPlanner</title>
 
 
@@ -76,48 +77,7 @@
   </div>
 
 </section>
-<script>
 
-// User info
-
-const role = localStorage.getItem("role");
-const currentUid = localStorage.getItem("uid");
-
-// Hide coach-only items from non-coaches
-
-if (role !== "coach") {
-
-  const navCoach = document.getElementById("navCoach");
-  const navPending = document.getElementById("navPending");
-  const coachPage = document.getElementById("coach");
-
-  if (navCoach) navCoach.style.display = "none";
-  if (navPending) navPending.style.display = "none";
-  if (coachPage) coachPage.style.display = "none";
-
-}
-
-// Open Pending Athletes page
-
-const pendingButton = document.getElementById("navPending");
-
-if (pendingButton) {
-
-  pendingButton.addEventListener("click", () => {
-
-    document
-      .querySelectorAll(".page")
-      .forEach(page => page.classList.remove("active"));
-
-    document
-      .getElementById("pendingAthletes")
-      .classList.add("active");
-
-  });
-
-}
-
-</script>
 <!-- ATHLETE PAGE -->
 <section id="athlete" class="page">
   <h1>Athlete</h1>
@@ -816,7 +776,7 @@ if (pendingButton) {
     </label>
 
     <label>PB Time:
-      <input type="text" id="calcPB" placeholder="e.g. 17:50">
+      <input type="text" id="calcPB" placeholder="e.g. 17:50 · 12.5 (sprints) · 1:35:00 (half/marathon)">
     </label>
 
    <label>Pace Type:
@@ -1089,19 +1049,282 @@ if (pendingButton) {
      FUTURE EVENT PLACEHOLDERS
 ===================================================== -->
 
-<div id="zones-100" style="display:none;"></div>
+  <!-- 100m Sprint Profile -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      100m Sprint Profile
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-100">
+        <div class="zone-block" data-pace="rp">
+          Race Pace (cumulative):
+          <div>30m: <span id="rp100_30"></span></div>
+          <div>60m: <span id="rp100_60"></span></div>
+          <div>80m: <span id="rp100_80"></span></div>
+          <div>100m: <span id="rp100_100"></span></div>
+        </div>
+        <div class="zone-block" data-pace="acc">
+          Acceleration:
+          <div>20m: <span id="acc100_20"></span></div>
+          <div>30m: <span id="acc100_30"></span></div>
+          <div>40m: <span id="acc100_40"></span></div>
+          <div>60m: <span id="acc100_60"></span></div>
+        </div>
+        <div class="zone-block" data-pace="mv">
+          Maximum Velocity (flying):
+          <div>20m: <span id="mv100_20"></span></div>
+          <div>30m: <span id="mv100_30"></span></div>
+        </div>
+        <div class="zone-block" data-pace="se">
+          Speed Endurance:
+          <div>120m: <span id="se100_120"></span></div>
+          <div>150m: <span id="se100_150"></span></div>
+          <div>200m: <span id="se100_200"></span></div>
+        </div>
 
-<div id="zones-200" style="display:none;"></div>
+      </div>
+    </div>
+  </div>
 
-<div id="zones-mile" style="display:none;"></div>
 
-<div id="zones-3000" style="display:none;"></div>
+  <!-- 200m Sprint Profile -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      200m Sprint Profile
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-200">
+        <div class="zone-block" data-pace="rp">
+          Race Pace (cumulative):
+          <div>50m: <span id="rp200_50"></span></div>
+          <div>100m: <span id="rp200_100"></span></div>
+          <div>150m: <span id="rp200_150"></span></div>
+          <div>200m: <span id="rp200_200"></span></div>
+        </div>
+        <div class="zone-block" data-pace="acc">
+          Acceleration:
+          <div>30m: <span id="acc200_30"></span></div>
+          <div>60m: <span id="acc200_60"></span></div>
+          <div>100m: <span id="acc200_100"></span></div>
+        </div>
+        <div class="zone-block" data-pace="se">
+          Speed Endurance:
+          <div>250m: <span id="se200_250"></span></div>
+          <div>300m: <span id="se200_300"></span></div>
+          <div>350m: <span id="se200_350"></span></div>
+        </div>
+        <div class="zone-block" data-pace="lt">
+          Lactate Tolerance:
+          <div>300m: <span id="lt200_300"></span></div>
+          <div>350m: <span id="lt200_350"></span></div>
+          <div>400m: <span id="lt200_400"></span></div>
+        </div>
 
-<div id="zones-10k" style="display:none;"></div>
+      </div>
+    </div>
+  </div>
 
-<div id="zones-half" style="display:none;"></div>
 
-<div id="zones-marathon" style="display:none;"></div>
+  <!-- Mile Card -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      Mile Splits
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-mile">
+        <div class="zone-block" data-pace="rp">
+          Race Pace:
+          <div>400m: <span id="mile_rp_400"></span></div>
+          <div>800m: <span id="mile_rp_800"></span></div>
+          <div>1200m: <span id="mile_rp_1200"></span></div>
+          <div>1609m: <span id="mile_rp_1609"></span></div>
+        </div>
+        <div class="zone-block" data-pace="se">
+          Speed Endurance:
+          <div>200m: <span id="mile_se_200"></span></div>
+          <div>300m: <span id="mile_se_300"></span></div>
+          <div>400m: <span id="mile_se_400"></span></div>
+          <div>600m: <span id="mile_se_600"></span></div>
+        </div>
+        <div class="zone-block" data-pace="as">
+          Aerobic Support:
+          <div>600m: <span id="mile_as_600"></span></div>
+          <div>800m: <span id="mile_as_800"></span></div>
+          <div>1000m: <span id="mile_as_1000"></span></div>
+          <div>1200m: <span id="mile_as_1200"></span></div>
+          <div>1600m: <span id="mile_as_1600"></span></div>
+        </div>
+        <div class="zone-block" data-pace="reps">
+          Reps:
+          <div>100m: <span id="mile_reps_100"></span></div>
+          <div>200m: <span id="mile_reps_200"></span></div>
+          <div>300m: <span id="mile_reps_300"></span></div>
+          <div>400m: <span id="mile_reps_400"></span></div>
+        </div>
+        <div class="zone-block" data-pace="int">
+          Intervals:
+          <div>400m: <span id="mile_int_400"></span></div>
+          <div>600m: <span id="mile_int_600"></span></div>
+          <div>800m: <span id="mile_int_800"></span></div>
+          <div>1000m: <span id="mile_int_1000"></span></div>
+        </div>
+        <div class="zone-block" data-pace="vo2">
+          VO₂ Max:
+          <div>400m: <span id="mile_vo2_400"></span></div>
+          <div>600m: <span id="mile_vo2_600"></span></div>
+          <div>800m: <span id="mile_vo2_800"></span></div>
+          <div>1000m: <span id="mile_vo2_1000"></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3000m Pace Zones -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      3000m Pace Zones
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-3000">
+        <div class="zone-block" data-pace="rp">
+          Race Pace: <span id="z3000_rp_km"></span> /km · <span id="z3000_rp_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="recovery">
+          Recovery: <span id="z3000_recovery_km"></span> /km · <span id="z3000_recovery_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="easy">
+          Easy: <span id="z3000_easy_km"></span> /km · <span id="z3000_easy_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="tempo">
+          Tempo: <span id="z3000_tempo_km"></span> /km · <span id="z3000_tempo_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="threshold">
+          Threshold: <span id="z3000_threshold_km"></span> /km · <span id="z3000_threshold_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="vo2">
+          VO₂ Max: <span id="z3000_vo2_km"></span> /km · <span id="z3000_vo2_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="rp">Split 400m: <span id="z3000_split_400"></span></div>
+        <div class="zone-block" data-pace="rp">Split 800m: <span id="z3000_split_800"></span></div>
+        <div class="zone-block" data-pace="rp">Split 1km: <span id="z3000_split_1000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 2km: <span id="z3000_split_2000"></span></div>
+
+      </div>
+    </div>
+  </div>
+
+
+  <!-- 10K Pace Zones -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      10K Pace Zones
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-10k">
+        <div class="zone-block" data-pace="rp">
+          Race Pace: <span id="z10k_rp_km"></span> /km · <span id="z10k_rp_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="recovery">
+          Recovery: <span id="z10k_recovery_km"></span> /km · <span id="z10k_recovery_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="easy">
+          Easy: <span id="z10k_easy_km"></span> /km · <span id="z10k_easy_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="tempo">
+          Tempo: <span id="z10k_tempo_km"></span> /km · <span id="z10k_tempo_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="threshold">
+          Threshold: <span id="z10k_threshold_km"></span> /km · <span id="z10k_threshold_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="vo2">
+          VO₂ Max: <span id="z10k_vo2_km"></span> /km · <span id="z10k_vo2_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="rp">Split 1km: <span id="z10k_split_1000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 2km: <span id="z10k_split_2000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 3km: <span id="z10k_split_3000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 5km: <span id="z10k_split_5000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 8km: <span id="z10k_split_8000"></span></div>
+
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Half Marathon Pace Zones -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      Half Marathon Pace Zones
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-half">
+        <div class="zone-block" data-pace="rp">
+          Race Pace: <span id="zhalf_rp_km"></span> /km · <span id="zhalf_rp_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="recovery">
+          Recovery: <span id="zhalf_recovery_km"></span> /km · <span id="zhalf_recovery_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="easy">
+          Easy: <span id="zhalf_easy_km"></span> /km · <span id="zhalf_easy_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="steady">
+          Steady: <span id="zhalf_steady_km"></span> /km · <span id="zhalf_steady_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="tempo">
+          Tempo: <span id="zhalf_tempo_km"></span> /km · <span id="zhalf_tempo_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="threshold">
+          Threshold: <span id="zhalf_threshold_km"></span> /km · <span id="zhalf_threshold_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="rp">Split 5km: <span id="zhalf_split_5000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 10km: <span id="zhalf_split_10000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 15km: <span id="zhalf_split_15000"></span></div>
+        <div class="zone-block" data-pace="rp">Split 20km: <span id="zhalf_split_20000"></span></div>
+
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Marathon Pace Zones -->
+  <div class="card">
+    <div class="card-header" onclick="toggleCard(this)">
+      Marathon Pace Zones
+      <span class="arrow">▶</span>
+    </div>
+    <div class="card-content">
+      <div id="zones-marathon">
+        <div class="zone-block" data-pace="mp">
+          Marathon Pace: <span id="zmar_mp_km"></span> /km · <span id="zmar_mp_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="recovery">
+          Recovery: <span id="zmar_recovery_km"></span> /km · <span id="zmar_recovery_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="easy">
+          Easy: <span id="zmar_easy_km"></span> /km · <span id="zmar_easy_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="steady">
+          Steady: <span id="zmar_steady_km"></span> /km · <span id="zmar_steady_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="threshold">
+          Threshold: <span id="zmar_threshold_km"></span> /km · <span id="zmar_threshold_400"></span> /400m
+        </div>
+        <div class="zone-block" data-pace="mp">Split 5km: <span id="zmar_split_5000"></span></div>
+        <div class="zone-block" data-pace="mp">Split 10km: <span id="zmar_split_10000"></span></div>
+        <div class="zone-block" data-pace="mp">Split Half: <span id="zmar_split_21098"></span></div>
+        <div class="zone-block" data-pace="mp">Split 30km: <span id="zmar_split_30000"></span></div>
+        <div class="zone-block" data-pace="mp">Split 35km: <span id="zmar_split_35000"></span></div>
+        <div class="zone-block" data-pace="mp">Split 40km: <span id="zmar_split_40000"></span></div>
+
+      </div>
+    </div>
+  </div>
+
 </section>
 
 
@@ -1638,7 +1861,6 @@ if (pendingButton) {
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="app.js?v=2" defer></script>
 
 <script>
 document.querySelectorAll('.drill-button').forEach(button => {
@@ -1867,8 +2089,14 @@ document.addEventListener("DOMContentLoaded", () => {
 </script>
 <script>
 function logout() {
-  localStorage.clear();
-  window.location.href = "login.html";
+  ["loggedIn", "uid", "role", "club", "group", "userName", "userEmail"]
+    .forEach(k => localStorage.removeItem(k));
+  const go = () => { window.location.href = "login.html"; };
+  try {
+    firebase.auth().signOut().then(go, go);
+  } catch (e) {
+    go();
+  }
 }
 </script>
 <!-- Firebase -->
@@ -1878,7 +2106,6 @@ function logout() {
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
 
 <script>
-
 const firebaseConfig = {
   apiKey: "AIzaSyBCPLlr0tG2AWBrGTqkYrNwBZF0kKWMdBI",
   authDomain: "trackplanner-e192a.firebaseapp.com",
@@ -1893,372 +2120,9 @@ if (!firebase.apps.length) {
 }
 
 const db = firebase.firestore();
-
-console.log("Firebase loaded successfully");
-
-/* Hide Pending Athletes button for non-coaches */
-
-if (localStorage.getItem("role") !== "coach") {
-
-  document.getElementById("navPending").style.display =
-    "none";
-
-}
-
-/* Pending Athletes Navigation */
-
-document
-  .getElementById("navPending")
-  .addEventListener("click", () => {
-
-    document
-      .querySelectorAll(".page")
-      .forEach(page =>
-        page.classList.remove("active")
-      );
-
-    document
-      .getElementById("pendingAthletes")
-      .classList.add("active");
-
-    loadPendingAthletes();
-
-});
-
-
-/* --------------------------------------------------
-   HIDE COACH FEATURES FOR NON-COACHES
---------------------------------------------------- */
-
-if (role !== "coach") {
-
-  const navCoach = document.getElementById("navCoach");
-  const navPending = document.getElementById("navPending");
-
-  if (navCoach) navCoach.style.display = "none";
-  if (navPending) navPending.style.display = "none";
-
-}
-
-/* --------------------------------------------------
-   PENDING ATHLETES NAVIGATION
---------------------------------------------------- */
-
-const navPending = document.getElementById("navPending");
-
-if (navPending) {
-
-  navPending.addEventListener("click", () => {
-
-    document
-      .querySelectorAll(".page")
-      .forEach(page => page.classList.remove("active"));
-
-    document
-      .getElementById("pendingAthletes")
-      .classList.add("active");
-
-    loadPendingAthletes();
-
-  });
-
-}
-
-/* --------------------------------------------------
-   LOAD PENDING ATHLETES
---------------------------------------------------- */
-
-function loadPendingAthletes() {
-
-  const coachClub =
-    localStorage.getItem("club");
-
-  const coachGroup =
-    localStorage.getItem("group");
-
-  const list =
-    document.getElementById("pendingAthletesList");
-
-  list.innerHTML = "";
-
-  db.collection("users")
-    .where("role", "==", "athlete")
-    .where("approved", "==", false)
-    .get()
-
-    .then(snapshot => {
-
-      let found = false;
-
-      snapshot.forEach(doc => {
-
-        const athlete = doc.data();
-        console.log(
-  "Pending Athlete:",
-  doc.id,
-  athlete.name
-);
-
-        if (
-          athlete.club &&
-          athlete.group &&
-          coachClub &&
-          coachGroup &&
-          athlete.club.toLowerCase() === coachClub.toLowerCase() &&
-          athlete.group.toLowerCase() === coachGroup.toLowerCase()
-        ) {
-
-          found = true;
-
-          list.innerHTML += `
-            <div class="card">
-
-              <h3>${athlete.name}</h3>
-
-              <p>
-                Club: ${athlete.club}
-              </p>
-
-              <p>
-                Group: ${athlete.group}
-              </p>
-
-              <button onclick="approveAthlete('${doc.id}')">
-                Approve
-              </button>
-
-            </div>
-          `;
-        }
-
-      });
-
-      if (!found) {
-
-        list.innerHTML =
-          "<p>No pending athlete requests.</p>";
-
-      }
-
-    });
-
-}
-
-/* --------------------------------------------------
-   APPROVE ATHLETE
---------------------------------------------------- */
-
-function approveAthlete(uid) {
-
-  db.collection("users")
-    .doc(uid)
-    .update({
-      approved: true
-    })
-
-    .then(() => {
-
-      alert("Athlete approved.");
-
-      loadPendingAthletes();
-      loadCoachAthletes();
-
-    })
-
-    .catch(error => {
-
-      console.error(error);
-
-      alert("Error approving athlete.");
-
-    });
-
-}
-
-/* --------------------------------------------------
-   LOAD ATHLETES
---------------------------------------------------- */
-
-function loadCoachAthletes() {
- 
-  const role =
-    localStorage.getItem("role");
-
-  const currentUid =
-    localStorage.getItem("uid");
-
-  const coachClub =
-    localStorage.getItem("club");
-
-  const coachGroup =
-    localStorage.getItem("group");
-
-  const list =
-    document.getElementById("homeAthleteList");
-
-  list.innerHTML = "";
-
-  // Populate training/profile array
-  athletes = [];
-
-  db.collection("users")
-    .get()
-
-    .then(snapshot => {
-
-      let found = false;
-
-snapshot.forEach(doc => {
-
-  const athlete = doc.data();
-
-  console.log(
-    "Doc ID:", doc.id,
-    "Current UID:", currentUid,
-    "Role:", role
-  );
-
-  let showAthlete = false;
-
-  /* Coach view */
-
-  if (role === "coach") {
-
-    showAthlete =
-
-      athlete.role === "athlete" &&
-      athlete.approved === true &&
-      athlete.club &&
-      athlete.group &&
-      coachClub &&
-      coachGroup &&
-      athlete.club.toLowerCase() === coachClub.toLowerCase() &&
-      athlete.group.toLowerCase() === coachGroup.toLowerCase();
-
-  }
-
-  /* Club Athlete / Individual Athlete */
-
-  else {
-
-    showAthlete =
-      doc.id === currentUid;
-
-  }
-
-  if (!showAthlete) {
-    return;
-  }
-
-  // Store ONLY visible athletes
-  athletes.push({
-    id: doc.id,
-    ...athlete
-  });
-
-  found = true;
-
-  const card =
-    document.createElement("div");
-
-  card.className =
-    "card athlete-card";
-
-  card.dataset.id =
-    doc.id;
-
-  card.dataset.name =
-    athlete.name;
-
-        if (role === "coach") {
-
-          card.innerHTML = `
-            <h3>${athlete.name}</h3>
-
-            <p>
-              <strong>Club:</strong>
-              ${athlete.club}
-            </p>
-
-            <p>
-              <strong>Group:</strong>
-              ${athlete.group}
-            </p>
-          `;
-
-        } else {
-
-          card.innerHTML = `
-            <h3>${athlete.name}</h3>
-
-            <p>
-              <strong>Email:</strong>
-              ${athlete.email || ""}
-            </p>
-
-            <p>
-              <strong>Emergency Contact:</strong>
-              ${athlete.emergencyName || "Not Provided"}
-            </p>
-
-            <p>
-              <strong>Phone:</strong>
-              ${athlete.emergencyPhone || "Not Provided"}
-            </p>
-
-            <p>
-              <strong>Medical Information:</strong>
-              ${athlete.medicalInfo || "None Recorded"}
-            </p>
-          `;
-
-        }
-
-      card.addEventListener("click", () => {
-  document.querySelectorAll(".page").forEach(page => {
-    page.classList.remove("active");
-  });
-
-  document.getElementById("athlete").classList.add("active");
-  document.getElementById("athleteProfileCard").style.display = "block";
-
-  selectAthlete(doc.id);
-});
-
-list.appendChild(card);
-
-});
-
- // Refresh the training dropdown and profile athlete list
-updateTrainingDropdown();
-
-if (typeof loadAthleteListA === "function") {
-  loadAthleteListA();
-}
-
-      console.log("Athletes Array:", athletes);
-
-      if (!found) {
-
-        list.innerHTML =
-          "<p>No athletes found.</p>";
-
-      }
-
-    })
-
-    .catch(error => {
-
-      console.error(
-        "Error loading athletes:",
-        error
-      );
-
-    });
-
-}
-
 </script>
+
+<script src="app.js?v=3"></script>
 
 </body>
 </html>

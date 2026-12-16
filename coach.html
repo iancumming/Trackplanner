@@ -75,6 +75,12 @@ firebase.initializeApp(firebaseConfig);
 
 const db = firebase.firestore();
 
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
 loadPendingUsers();
 
 function loadPendingUsers() {
@@ -88,6 +94,7 @@ function loadPendingUsers() {
         document.getElementById("pendingList");
 
       container.innerHTML = "";
+      let html = "";
 
       if (snapshot.empty) {
         container.innerHTML =
@@ -99,34 +106,34 @@ function loadPendingUsers() {
 
         const user = doc.data();
 
-        container.innerHTML += `
+        html += `
           <div class="card">
 
-            <h3>${user.name}</h3>
+            <h3>${esc(user.name)}</h3>
 
             <p>
               <strong>Email:</strong>
-              ${user.email}
+              ${esc(user.email)}
             </p>
 
             <p>
               <strong>Role:</strong>
-              ${user.role}
+              ${esc(user.role)}
             </p>
 
             <p>
               <strong>Club:</strong>
-              ${user.club || "-"}
+              ${esc(user.club || "-")}
             </p>
 
             <p>
               <strong>Group:</strong>
-              ${user.group || "-"}
+              ${esc(user.group || "-")}
             </p>
 
             <button
               class="approve"
-              onclick="approveUser('${doc.id}')">
+              data-approve="${esc(doc.id)}">
 
               Approve
 
@@ -134,7 +141,7 @@ function loadPendingUsers() {
 
             <button
               class="reject"
-              onclick="rejectUser('${doc.id}')">
+              data-reject="${esc(doc.id)}">
 
               Reject
 
@@ -144,6 +151,14 @@ function loadPendingUsers() {
         `;
       });
 
+      container.innerHTML = html;
+      container.querySelectorAll("[data-approve]").forEach(b => b.onclick = () => approveUser(b.dataset.approve));
+      container.querySelectorAll("[data-reject]").forEach(b => b.onclick = () => rejectUser(b.dataset.reject));
+
+    })
+    .catch(err => {
+      console.error(err);
+      document.getElementById("pendingList").innerText = "Could not load registrations.";
     });
 
 }
