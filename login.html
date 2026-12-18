@@ -394,6 +394,28 @@ function toggleClubFields() {
 
 }
 
+/* Older accounts have no clubKey / groupKey. They are used by the database
+   security rules to match coaches with their own club and group, so add them. */
+function ensureClubKeys(doc, user) {
+
+  if (user.clubKey !== undefined && user.groupKey !== undefined) {
+    return Promise.resolve();
+  }
+
+  const keys = {
+    clubKey: (user.club || "").toLowerCase(),
+    groupKey: (user.group || "").toLowerCase()
+  };
+
+  user.clubKey = keys.clubKey;
+  user.groupKey = keys.groupKey;
+
+  return doc.ref.update(keys).catch(error => {
+    console.warn("Could not add club keys:", error);
+  });
+
+}
+
 function login() {
 
   const email =
@@ -423,6 +445,8 @@ function login() {
 
       const user = doc.data();
 
+      return ensureClubKeys(doc, user).then(() => {
+
       if (
         !user.admin &&
         user.role !== "individual" &&
@@ -446,7 +470,13 @@ localStorage.setItem("userName", user.name || "");
 
 localStorage.setItem("userEmail", user.email || "");
 
+localStorage.setItem("clubKey", user.clubKey);
+
+localStorage.setItem("groupKey", user.groupKey);
+
       window.location.href = "track.html";
+
+      });
 
     })
 
@@ -546,6 +576,10 @@ function createAccount() {
           club: club,
 
           group: group,
+
+          clubKey: club.toLowerCase(),
+
+          groupKey: group.toLowerCase(),
 
           approved:
             accountType === "individual",

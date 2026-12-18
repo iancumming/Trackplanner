@@ -24,6 +24,8 @@ function getCurrentUser() {
     role: localStorage.getItem("role") || "",
     club: localStorage.getItem("club") || "",
     group: localStorage.getItem("group") || "",
+    clubKey: localStorage.getItem("clubKey"),
+    groupKey: localStorage.getItem("groupKey"),
     name: localStorage.getItem("userName") || ""
   };
 }
@@ -333,6 +335,54 @@ function trainingAgeText(dob) {
 }
 
 /* =========================================================
+   CLUB / GROUP KEYS
+   The database rules match coaches to athletes using lowercase
+   clubKey / groupKey fields. Make sure this user's keys exist and
+   are cached (logins from before this change don't have them yet).
+========================================================= */
+let userKeysReady = null;
+
+function ensureUserKeys() {
+  const u = getCurrentUser();
+
+  if (u.clubKey !== null && u.groupKey !== null) return Promise.resolve();
+  if (!u.uid || typeof db === "undefined") return Promise.resolve();
+
+  const ref = db.collection("users").doc(u.uid);
+
+  return ref.get().then(doc => {
+    if (!doc.exists) return;
+    const d = doc.data();
+    const keys = {
+      clubKey: d.clubKey !== undefined ? d.clubKey : (d.club || "").toLowerCase(),
+      groupKey: d.groupKey !== undefined ? d.groupKey : (d.group || "").toLowerCase()
+    };
+    const store = () => {
+      localStorage.setItem("clubKey", keys.clubKey);
+      localStorage.setItem("groupKey", keys.groupKey);
+    };
+    if (d.clubKey === undefined || d.groupKey === undefined) {
+      return ref.update(keys).then(store);
+    }
+    store();
+  }).catch(error => console.warn("Could not set up club keys:", error));
+}
+
+function whenKeysReady() {
+  if (!userKeysReady) userKeysReady = ensureUserKeys();
+  return userKeysReady;
+}
+
+/* a coach-scoped query: athletes in this coach's own club + group only */
+function coachAthleteQuery(user, approved) {
+  return db.collection("users")
+    .where("role", "==", "athlete")
+    .where("approved", "==", approved)
+    .where("clubKey", "==", user.clubKey || "")
+    .where("groupKey", "==", user.groupKey || "");
+}
+
+/* =========================================================
    FIRESTORE — LOAD ATHLETES
 ========================================================= */
 let athleteLoadToken = 0;
@@ -347,18 +397,16 @@ function loadCoachAthletes() {
   }
 
   const token = ++athleteLoadToken;
-  let request;
 
-  if (user.role === "coach") {
-    request = db.collection("users")
-      .where("role", "==", "athlete")
-      .where("approved", "==", true)
-      .get()
-      .then(snap => snap.docs.filter(doc => sameClubGroup(doc.data(), user)));
-  } else {
-    request = db.collection("users").doc(user.uid).get()
+  const request = whenKeysReady().then(() => {
+    const u = getCurrentUser();
+    if (u.role === "coach") {
+      return coachAthleteQuery(u, true).get()
+        .then(snap => snap.docs.filter(doc => sameClubGroup(doc.data(), u)));
+    }
+    return db.collection("users").doc(u.uid).get()
       .then(doc => (doc.exists ? [doc] : []));
-  }
+  });
 
   return request.then(docs => {
     if (token !== athleteLoadToken) return athletes; // a newer load superseded this one
@@ -436,10 +484,8 @@ function loadPendingAthletes() {
   const user = getCurrentUser();
   list.innerHTML = "Loading requests...";
 
-  return db.collection("users")
-    .where("role", "==", "athlete")
-    .where("approved", "==", false)
-    .get()
+  return whenKeysReady()
+    .then(() => coachAthleteQuery(getCurrentUser(), false).get())
     .then(snapshot => {
       const docs = snapshot.docs.filter(doc => sameClubGroup(doc.data(), user));
 
