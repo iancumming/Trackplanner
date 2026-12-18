@@ -28,6 +28,13 @@ function getCurrentUser() {
   };
 }
 
+/* Only coaches and individual athletes can edit the training calendar.
+   Club athletes (role "athlete") get a read-only view. */
+function canEditCalendar() {
+  const role = getCurrentUser().role;
+  return role === "coach" || role === "individual";
+}
+
 function sameClubGroup(a, user) {
   return !!(
     a.club && a.group && user.club && user.group &&
@@ -39,8 +46,10 @@ function sameClubGroup(a, user) {
 /* =========================================================
    LOCAL STORAGE
    Athlete identity data (name, DOB, medical info, etc.) comes from
-   Firestore and is NOT copied into localStorage. Only the training
-   data entered in this app (PBs, results, sessions) is kept locally.
+   Firestore and is NOT copied into localStorage. PBs and competition
+   results are kept locally. Training calendar sessions live in Firestore
+   (users/{uid}/trainingSessions/{yyyy-mm-dd}) so coaches and athletes
+   see the same calendar.
 ========================================================= */
 function readJSON(key, fallback) {
   try {
@@ -55,16 +64,21 @@ function readLocal() {
   return readJSON("athleteLocal", {});
 }
 
+function writeLocal(local) {
+  localStorage.setItem("athleteLocal", JSON.stringify(local));
+}
+
 function saveData() {
   const local = readLocal();
   athletes.forEach(a => {
+    // keep any old locally-saved sessions until they have been uploaded
     local[a.id] = {
-      sessions: a.sessions || {},
+      ...(local[a.id] || {}),
       pbs: a.pbs || [],
       competitionResults: a.competitionResults || []
     };
   });
-  localStorage.setItem("athleteLocal", JSON.stringify(local));
+  writeLocal(local);
   localStorage.setItem("coaches", JSON.stringify(coaches));
 }
 
@@ -355,7 +369,7 @@ function loadCoachAthletes() {
       return {
         ...doc.data(),
         id: doc.id,
-        sessions: saved.sessions || {},
+        sessions: sessionCache[doc.id] || {},
         pbs: saved.pbs || [],
         competitionResults: saved.competitionResults || []
       };
@@ -709,17 +723,16 @@ $("saveAthleteButton").onclick = () => {
 
 /* CLEAR LOCAL TRAINING DATA */
 const clearDataBtn = document.createElement("button");
-clearDataBtn.innerText = "Clear Training Data";
+clearDataBtn.innerText = "Clear PBs & Results";
 clearDataBtn.className = "delete-btn";
 $("athleteProfileCard").appendChild(clearDataBtn);
 
 clearDataBtn.onclick = () => {
   if (!selectedAthlete) return alert("No athlete selected");
-  if (!confirm(`Clear all PBs, competition results and training sessions saved on this device for ${selectedAthlete.name}?`)) return;
+  if (!confirm(`Clear all PBs and competition results saved on this device for ${selectedAthlete.name}? (Training calendar sessions are not affected.)`)) return;
 
   selectedAthlete.pbs = [];
   selectedAthlete.competitionResults = [];
-  selectedAthlete.sessions = {};
   saveData();
   selectAthlete(selectedAthlete.id);
 };
@@ -1041,6 +1054,106 @@ function updateTrainingDropdown() {
   }
 }
 
+/* ---- Training sessions in Firestore ---- */
+const sessionCache = {};
+let sessionLoadToken = 0;
+
+function sessionsCollection(id) {
+  return db.collection("users").doc(String(id)).collection("trainingSessions");
+}
+
+function sessionKey(year, month, day) {
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function sessionWriteFields(session) {
+  return {
+    intensity: session.intensity,
+    text: session.text,
+    date: session.date,
+    updatedBy: getCurrentUser().uid,
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  };
+}
+
+function loadSessions(a) {
+  const year = new Date().getFullYear();
+
+  return sessionsCollection(a.id)
+    .orderBy(firebase.firestore.FieldPath.documentId())
+    .startAt(`${year}-01-01`)
+    .endAt(`${year}-12-31`)
+    .get()
+    .then(snap => {
+      const sessions = {};
+      snap.forEach(doc => {
+        const [y, m, d] = doc.id.split("-").map(Number);
+        if (!y || !m || !d) return;
+        const data = doc.data();
+        if (!sessions[m - 1]) sessions[m - 1] = {};
+        sessions[m - 1][d] = {
+          intensity: data.intensity || "rest",
+          text: data.text || "",
+          date: doc.id
+        };
+      });
+      a.sessions = sessions;
+      sessionCache[a.id] = sessions;
+      return sessions;
+    });
+}
+
+/* One-off: upload sessions saved on this device by older versions of the app.
+   Sessions already in Firestore always win. */
+function migrateLocalSessions(a) {
+  if (!canEditCalendar()) return Promise.resolve();
+
+  const local = readLocal();
+  const legacy = local[a.id] && local[a.id].sessions;
+  if (!legacy || !Object.keys(legacy).length) return Promise.resolve();
+
+  const year = new Date().getFullYear();
+  const toUpload = [];
+
+  Object.keys(legacy).forEach(month => {
+    Object.keys(legacy[month] || {}).forEach(day => {
+      const s = legacy[month][day];
+      if (!s || !s.intensity) return;
+      const key = /^\d{4}-\d{2}-\d{2}$/.test(s.date || "") ? s.date : sessionKey(year, Number(month), Number(day));
+      const [y, m, d] = key.split("-").map(Number);
+      if (y === year && a.sessions[m - 1] && a.sessions[m - 1][d]) return;
+      toUpload.push({ key, y, m, d, session: { intensity: s.intensity, text: s.text || "", date: key } });
+    });
+  });
+
+  const finish = () => {
+    delete local[a.id].sessions;
+    writeLocal(local);
+  };
+
+  if (!toUpload.length) {
+    finish();
+    return Promise.resolve();
+  }
+
+  const batch = db.batch();
+  toUpload.forEach(u => batch.set(sessionsCollection(a.id).doc(u.key), sessionWriteFields(u.session)));
+
+  return batch.commit()
+    .then(() => {
+      toUpload.forEach(u => {
+        if (u.y !== year) return;
+        if (!a.sessions[u.m - 1]) a.sessions[u.m - 1] = {};
+        a.sessions[u.m - 1][u.d] = u.session;
+      });
+      finish();
+    })
+    .catch(error => {
+      // e.g. no permission for this athlete: leave the local copy alone
+      console.warn("Could not upload local sessions for " + a.name, error);
+    });
+}
+
 function updateTrainingPage() {
   const id = $("athleteSelect").value;
   const a = athletes.find(x => String(x.id) === id);
@@ -1053,7 +1166,21 @@ function updateTrainingPage() {
   $("trainingAthleteAge").innerText = trainingAgeText(a.dob);
   updateTrainingPageDays(a.dob);
   updateTrainingPageCountdown();
-  updateMonthCalendar(a);
+
+  const token = ++sessionLoadToken;
+  $("monthGrid").innerHTML = "<p>Loading training sessions…</p>";
+
+  loadSessions(a)
+    .then(() => migrateLocalSessions(a))
+    .then(() => {
+      if (token === sessionLoadToken && selectedAthlete === a) updateMonthCalendar(a);
+    })
+    .catch(error => {
+      console.error("Could not load training sessions", error);
+      if (token === sessionLoadToken) {
+        $("monthGrid").innerHTML = "<p>Could not load training sessions. Check your connection and permissions.</p>";
+      }
+    });
 }
 
 $("athleteSelect").addEventListener("change", updateTrainingPage);
@@ -1123,8 +1250,12 @@ function updateMonthCalendar(a, forcedMonth = null) {
     }
 
     box.onclick = () => openSessionEditor(day);
+    if (!canEditCalendar()) box.style.cursor = "default";
     grid.appendChild(box);
   }
+
+  const note = $("calendarViewOnlyNote");
+  if (note) note.style.display = canEditCalendar() ? "none" : "block";
 
   updateIntensitySummary(a);
   updateYearIntensityGraph(a);
@@ -1143,38 +1274,70 @@ function openSessionEditor(day) {
 
   $("modalSession").value = session.text;
   $("modalIntensity").value = session.intensity;
+
+  // club athletes can look at a session but not change it
+  const editable = canEditCalendar();
+  $("modalSession").disabled = !editable;
+  $("modalIntensity").disabled = !editable;
+  $("modalSave").style.display = editable ? "" : "none";
+  $("modalClear").style.display = editable ? "" : "none";
+  $("modalCancel").innerText = editable ? "Cancel" : "Close";
+
+  // nothing to show on an empty day for a view-only user
+  if (!editable && !selectedAthlete.sessions?.[month]?.[day]) return;
+
   $("modalBackdrop").style.display = "flex";
 }
 
 $("modalSave").onclick = () => {
+  if (!canEditCalendar()) return;
   if (!selectedAthlete || selectedDay === null) return;
 
+  const a = selectedAthlete;
+  const day = selectedDay;
   const year = new Date().getFullYear();
   const month = Number($("monthSelect").value);
+  const key = sessionKey(year, month, day);
 
-  ensureAthleteDefaults(selectedAthlete);
-  if (!selectedAthlete.sessions[month]) selectedAthlete.sessions[month] = {};
-
-  selectedAthlete.sessions[month][selectedDay] = {
+  const session = {
     intensity: $("modalIntensity").value,
     text: $("modalSession").value,
-    date: `${year}-${String(month + 1).padStart(2, "0")}-${String(selectedDay).padStart(2, "0")}`
+    date: key
   };
 
-  saveData();
-  updateMonthCalendar(selectedAthlete);
-  $("modalBackdrop").style.display = "none";
+  sessionsCollection(a.id).doc(key).set(sessionWriteFields(session))
+    .then(() => {
+      ensureAthleteDefaults(a);
+      if (!a.sessions[month]) a.sessions[month] = {};
+      a.sessions[month][day] = session;
+      if (selectedAthlete === a) updateMonthCalendar(a);
+      $("modalBackdrop").style.display = "none";
+    })
+    .catch(error => {
+      console.error(error);
+      alert("Could not save this session. You may not have permission, or you may be offline.");
+    });
 };
 
 $("modalClear").onclick = () => {
+  if (!canEditCalendar()) return;
   if (!selectedAthlete || selectedDay === null) return;
 
+  const a = selectedAthlete;
+  const day = selectedDay;
   const month = Number($("monthSelect").value);
-  if (selectedAthlete.sessions?.[month]) delete selectedAthlete.sessions[month][selectedDay];
+  const key = sessionKey(new Date().getFullYear(), month, day);
 
-  saveData();
-  updateMonthCalendar(selectedAthlete);
-  $("modalBackdrop").style.display = "none";
+  sessionsCollection(a.id).doc(key).delete()
+    .then(() => {
+      if (a.sessions && a.sessions[month]) delete a.sessions[month][day];
+      if (selectedAthlete === a) updateMonthCalendar(a);
+      $("modalBackdrop").style.display = "none";
+    })
+    .catch(error => {
+      console.error(error);
+      alert("Could not clear this session. You may not have permission, or you may be offline.");
+    });
 };
 
 $("modalCancel").onclick = () => {
@@ -1271,7 +1434,10 @@ function showPage(id) {
     updatePBTable();
   }
 
-  if (id === "training") updateTrainingDropdown();
+  if (id === "training") {
+    updateTrainingDropdown();
+    if ($("athleteSelect").value) updateTrainingPage();
+  }
 
   if (id === "pendingAthletes") loadPendingAthletes();
 }

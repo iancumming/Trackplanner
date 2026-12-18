@@ -1,0 +1,32 @@
+// Add this INSIDE your existing "match /databases/{database}/documents { ... }" block.
+// It protects the training calendar: club athletes can read but never write.
+
+match /users/{uid}/trainingSessions/{day} {
+
+  function me() {
+    return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+  }
+  function owner() {
+    return get(/databases/$(database)/documents/users/$(uid)).data;
+  }
+  function isCoachOfThisAthlete() {
+    return request.auth != null
+      && me().role == 'coach'
+      && me().approved == true
+      && owner().club.lower() == me().club.lower()
+      && owner().group.lower() == me().group.lower();
+  }
+
+  // an athlete can read their own calendar; their coach can read it too
+  allow read: if request.auth != null
+              && (request.auth.uid == uid || isCoachOfThisAthlete());
+
+  // only the coach, or an INDIVIDUAL athlete on their own calendar, can write
+  allow write: if request.auth != null
+               && ((request.auth.uid == uid && owner().role == 'individual')
+                   || isCoachOfThisAthlete());
+}
+
+// IMPORTANT: make sure your rule for /users/{uid} does not let a user change
+// their own "role", "approved", "club" or "group" fields — otherwise a club
+// athlete could promote themselves and bypass the rule above.
